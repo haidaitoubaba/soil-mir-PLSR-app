@@ -1,7 +1,8 @@
 """Reference-free batch QC, with one shared result for UI and reports."""
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from collections import Counter
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from io import BytesIO
 from itertools import combinations
@@ -10,21 +11,28 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from soil_mir.io.cache import load_opus_spectra_cached
-from soil_mir.io.opus import list_opus_files, read_opus_spectrum, validate_wavenumbers
+from soil_mir.io.scan_sources import scan_inventory, source_hashes
+from soil_mir.io.spectra import csv_identities, load_spectra_cached, read_spectrum
+from soil_mir.io.opus import resample_spectrum, validate_wavenumbers
+from soil_mir.quick_compare import REPLICATE_1, SAMPLE_AVERAGE, read_scan_weights, score_group
 from soil_mir.preprocessing import fit_transform_preprocessor
-from soil_mir.services.qc_manifest import decision_source, digest_file, resolve_groups
+from soil_mir.services.qc_manifest import (
+    decision_source, digest_file, resolve_expected, resolve_groups,
+)
 from soil_mir.qc import (
-    REGIONS, align_group, classify_pair, compare_strategies, diagnose,
-    group_issues, mad_threshold, pair_metrics, policy_decisions,
+    QUICK_COMPARE_VERSION, REGIONS, align_group, classify_advanced, classify_pair,
+    compare_strategies, diagnose, group_issues, mad_threshold, pair_metrics,
+    plan_completeness, policy_decisions, quick_outcome,
 )
 
 
-def file_inventory(directory):
-    return tuple(
-        (path.name, path.stat().st_size, path.stat().st_mtime_ns)
-        for path in list_opus_files(directory)
-    )
+def file_inventory(directory, laboratory=None):
+    inventory = scan_inventory(directory)
+    if laboratory is None:
+        return inventory
+    metadata = csv_identities(directory, [row[0] for row in inventory])
+    return tuple(row for row in inventory
+                 if metadata.get(row[0], {}).get("laboratory", "") == laboratory)
 
 
 @dataclass
@@ -33,7 +41,7 @@ class Batch:
     inventory: tuple
     pattern: str
     batch_label: str
-    expected: int
+    expected: int | None
     lower: float | None
     upper: float | None
     exclude_co2: bool
@@ -53,20 +61,33 @@ class Batch:
     native_range_count: int = 0
     native_envelope_lower: float | None = None
     native_envelope_upper: float | None = None
+    expected_overrides: dict | None = None
+
+    laboratory: str | None = None
+    raw_errors: dict = field(default_factory=dict)
+    quick_groups: dict = field(default_factory=dict)
+
+    def expected_for(self, sample):
+        return (self.expected_overrides or {}).get(sample, self.expected)
 
 
 def prepare_batch(
     directory, *, pattern="Auto", batch_label="", expected=3,
     lower=600., upper=4000., exclude_co2=False, regions=REGIONS,
-    cache_root=None, progress=None, mapping=None, range_mode="auto",
+    cache_root=None, progress=None, mapping=None, range_mode="auto", expected_overrides=None,
+    laboratory=None,
 ):
     directory = str(Path(directory).expanduser().resolve())
-    inventory = file_inventory(directory)
+    inventory = file_inventory(directory, laboratory)
     if not inventory:
-        raise ValueError("No OPUS files with numeric extensions were found.")
+        raise ValueError("No OPUS or CSV spectra were found for this source.")
     names = [name for name, _, _ in inventory]
-    content_hashes = {name: digest_file(Path(directory) / name) for name in names}
-    groups, unmatched, detected = resolve_groups(names, pattern, mapping)
+    content_hashes = source_hashes(directory, names, digest_file)
+    embedded = csv_identities(directory, names)
+    labs = {embedded.get(name, {}).get("laboratory", "") for name in names}
+    if laboratory is None and len(labs) > 1:
+        raise ValueError("Select one laboratory in the source before running QC.")
+    groups, unmatched, detected = resolve_groups(names, pattern, mapping, embedded=embedded)
     if range_mode not in {"auto", "manual"}:
         raise ValueError("QC range mode must be auto or manual.")
     if range_mode == "auto":
@@ -75,23 +96,24 @@ def prepare_batch(
     elif (lower is None or upper is None
           or not np.isfinite([lower, upper]).all() or lower >= upper):
         raise ValueError("QC spectral minimum must be below maximum.")
-    group_issues([], expected)
+    plans = resolve_expected(groups, expected, mapping, expected_overrides)
     raw, errors, aligned, pair_data = {}, {}, {}, {}
     if progress:
-        progress(0., "Reading OPUS spectra")
+        progress(0., "Reading spectra")
     # A broken file must never prevent valid groups from being evaluated.
     try:
-        raw, _ = load_opus_spectra_cached(
+        raw, _ = load_spectra_cached(
             directory, names, cache_root, require_absorbance=True,
             **({"content_hashes": content_hashes} if cache_root else {}),
         )
     except Exception:
         for name in names:
             try:
-                raw[name] = read_opus_spectrum(Path(directory) / name, require_absorbance=True)
+                raw[name] = read_spectrum(Path(directory) / name, require_absorbance=True)
             except Exception as exc:
                 errors[name] = str(exc)
     read_errors = errors.copy()
+    raw_errors = read_errors.copy()
     # Establish one shared measured interval for the batch, not separate intervals
     # for each pair or sample. Unmatched/unreadable scans cannot define this interval.
     matched = {scan.filename for scans in groups.values() for scan in scans}
@@ -102,10 +124,14 @@ def prepare_batch(
             values = np.asarray(values, dtype=float)
             if values.shape != axis.shape or not np.isfinite(values).all():
                 raise ValueError("Invalid absorbance values")
-            if np.linalg.norm(values - values.mean()) <= 1e-12:
-                raise ValueError("Constant spectrum")
         except ValueError as exc:
-            errors[name] = str(exc)
+            errors[name] = raw_errors[name] = str(exc)
+            continue
+        if np.all(values == values[0]):
+            errors[name] = raw_errors[name] = "Constant spectrum"
+            continue
+        if np.linalg.norm(values - values.mean()) <= 1e-12:
+            errors[name] = "Constant spectrum"
             continue
         if name in matched:
             native_bounds[name] = (float(axis.min()), float(axis.max()))
@@ -114,10 +140,9 @@ def prepare_batch(
         effective_lower = max(v[0] for v in native_bounds.values())
         effective_upper = min(v[1] for v in native_bounds.values())
         if effective_lower >= effective_upper:
-            raise ValueError(
-                "No shared measured range across matched OPUS files. "
-                "Inspect native spectral ranges, use a single batch, or specify manual bounds."
-            )
+            effective_lower = effective_upper = None
+            for name in native_bounds:
+                errors[name] = "No shared measured range across matched spectra for diagnostics"
     for name, (values, axis) in raw.items():
         if name in errors or name not in matched or effective_lower is None:
             continue
@@ -167,7 +192,7 @@ def prepare_batch(
         pair_data[sample] = (entries, group_error)
         if progress:
             progress(i / count, f"Comparing sample {i}/{count}")
-    if file_inventory(directory) != inventory:
+    if file_inventory(directory, laboratory) != inventory:
         raise ValueError("Files changed during QC. Please rerun.")
     return Batch(
         directory, inventory, detected, batch_label, expected, lower, upper,
@@ -178,6 +203,9 @@ def prepare_batch(
         len(set(native_bounds.values())),
         min((v[0] for v in native_bounds.values()), default=None),
         max((v[1] for v in native_bounds.values()), default=None),
+        expected_overrides={sample: count for sample, count in plans.items()
+                            if count != expected or sample in (expected_overrides or {})},
+        laboratory=laboratory, raw_errors=raw_errors,
     )
 
 
@@ -224,12 +252,174 @@ def recommended_reviews(tables, existing):
     return result
 
 
+def _check_weight_sources(batch, names):
+    if file_inventory(batch.directory, batch.laboratory) != batch.inventory:
+        raise ValueError("Spectra changed since QC; rerun before using scan weights.")
+    expected = {name: batch.content_hashes[name] for name in names}
+    if source_hashes(batch.directory, names, digest_file) != expected:
+        raise ValueError("Source content changed since QC; rerun before using scan weights.")
+
+
+def _native_groups(batch, mode):
+    if mode not in batch.quick_groups:
+        names = [s.filename for scans in batch.groups.values() for s in scans]
+        weights = {}
+        if mode == SAMPLE_AVERAGE:
+            _check_weight_sources(batch, names)
+            weights = read_scan_weights(batch.directory, names)
+            _check_weight_sources(batch, names)
+        results = {}
+        for sample, scans in batch.groups.items():
+            expected = batch.expected_for(sample)
+            issues = group_issues(scans, expected)
+            problems = [f"{k}: {v}" for k, v in issues.items() if v]
+            if expected is not None and len(scans) != expected:
+                problems.append(f"Found {len(scans)} scans; {expected} planned")
+            if len(scans) < 2:
+                problems.append("At least two distinct scans are required for repeatability")
+            results[sample] = score_group(
+                scans, batch.raw, mode, weights=weights, read_errors=batch.raw_errors,
+                identity_error="; ".join(problems),
+            )
+        batch.quick_groups[mode] = results
+    return batch.quick_groups[mode]
+
+
+def _method_comparison(batch, sample, criteria, threshold, quick):
+    scans = batch.groups[sample]
+    expected = batch.expected_for(sample)
+    row = compare_strategies(scans, batch.pair_data[sample][0], threshold, expected)
+    row.update({"Reference mode": criteria.reference_mode,
+                "USDA algorithm": criteria.usda_algorithm, "USDA reason": ""})
+    if quick is not None:
+        status, passed, required, minimum = quick_outcome(
+            quick, (s.filename for s in scans), criteria.reference_mode, threshold, expected,
+        )
+        pearson = row["All-pairwise Pearson status"]
+        agreement = "Not comparable" if "Incomplete" in (status, pearson) else (
+            "Agree" if status == pearson else "Disagree"
+        )
+        reasons = [quick.reason, *(f"{name}: {message}" for name, message in quick.errors.items())]
+        row.update({"Reference file": quick.reference, "USDA-style status": status,
+                    "USDA-style pairs passed": passed, "USDA-style expected pairs": required,
+                    "USDA-style min similarity (%)": minimum, "Method agreement": agreement,
+                    "USDA reason": "; ".join(dict.fromkeys(r for r in reasons if r))})
+    return row
+
+
+def _advanced_metrics(batch, sample, quick, mode):
+    if quick.reference_spectrum is None or sample not in batch.aligned:
+        return {}
+    if mode == REPLICATE_1:
+        return {b.filename if a.filename == quick.reference else a.filename: m
+                for a, b, m, _ in batch.pair_data[sample][0]
+                if quick.reference in (a.filename, b.filename)}
+    axis, aligned = batch.aligned[sample]
+    values, native_axis = quick.reference_spectrum
+    mask = (axis >= native_axis.min()) & (axis <= native_axis.max())
+    if mask.sum() < 2:
+        return {}
+    axis = axis[mask]
+    try:
+        mean = resample_spectrum(values, native_axis, axis)
+    except ValueError:
+        return {}
+    result = {}
+    for name, scan in aligned.items():
+        try:
+            result[name] = pair_metrics(scan[mask], mean, axis, exclude_co2=batch.exclude_co2,
+                                         regions=batch.regions)
+        except ValueError:
+            result[name] = None
+    return result
+
+
+def _native_scan_rows(batch, sample, quick, criteria):
+    mode = criteria.reference_mode
+    advanced = _advanced_metrics(batch, sample, quick, mode) if criteria.advanced else {}
+    sources = [source for _, source in quick.weights.values()]
+    if mode == REPLICATE_1 or not sources:
+        weighting = "Not applicable"
+    elif all(s.endswith("default 1") for s in sources):
+        weighting = "Equal weights (default 1)"
+    else:
+        recorded = sorted({s for s in sources if not s.endswith("default 1")})
+        weighting = " / ".join(recorded)
+        if any(s.endswith("default 1") for s in sources):
+            weighting += " with default 1"
+    rows = {}
+    for scan in batch.groups[sample]:
+        name = scan.filename
+        score = quick.scores.get(name)
+        if score is not None and not np.isfinite(score):
+            score = None
+        self_score = mode == REPLICATE_1 and name == quick.reference
+        reason = quick.errors.get(name) or quick.reason
+        if score is None:
+            status = "Incomplete"
+        else:
+            status = "Pass" if score >= criteria.similarity else "Fail"
+        gate, reasons = "Not enabled", []
+        diagnostic = advanced.get(name)
+        if criteria.advanced:
+            if self_score:
+                gate = "Not required"
+            else:
+                gate, reasons = classify_advanced(diagnostic, criteria)
+                if gate == "Invalid" and name in batch.errors:
+                    reasons.append(batch.errors[name])
+        weight, source = quick.weights.get(name, (None, ""))
+        rows[name] = {
+            "Sample ID": sample, "File Name": name,
+            "Replicate ID": scan.replicate if scan.replicate > 0 else None,
+            "Reference mode": mode, "Reference file": quick.reference,
+            "USDA algorithm": criteria.usda_algorithm, "Self comparison": self_score,
+            "Required comparison": not self_score, "USDA score (%)": score, "Score status": status,
+            "Threshold (%)": criteria.similarity,
+            "Points": quick.points if score is not None else 0,
+            "Used minimum": quick.lower if score is not None else None,
+            "Used maximum": quick.upper if score is not None else None, "Weight": weight,
+            "Weight source": source, "Weighting": weighting, "Advanced status": gate,
+            "Advanced NRMSE (%)": diagnostic["nrmse"] if diagnostic else None,
+            "Advanced regional RMSE (AU)": "; ".join(
+                f"{low:g}–{high:g}: {value:.10g}"
+                for (low, high), value in (diagnostic or {}).get("regional", {}).items()
+                if (low, high) in criteria.regional_limits and value is not None),
+            "Advanced reason": "; ".join(reasons), "Reason": reason or "",
+        }
+    return rows
+
+
+def _quick_policy(dual, rows):
+    pure = dual["USDA-style status"]
+    passed = dual["USDA-style pairs passed"]
+    required = dual["USDA-style expected pairs"]
+    gates = {r["Advanced status"] for r in rows.values() if r["Required comparison"]}
+    gate = next((s for s in ("Invalid", "Fail", "Review", "Pass") if s in gates), "Not enabled")
+    if pure == "Incomplete" or gate == "Invalid":
+        status, decision = "Incomplete", "Pending review"
+        reason = dual["USDA reason"] or "Required score or advanced diagnostic unavailable"
+    elif pure == "Not pass" or gate in ("Fail", "Review"):
+        status, decision = "Fail", "Rescan required"
+        failing = [name for name, row in rows.items() if row["Score status"] == "Fail"
+                   or row["Advanced status"] in ("Fail", "Review")]
+        reason = "Rescan entire sample; failed comparison: " + ", ".join(failing)
+    else:
+        status, decision, reason = "Pass", "Keep", "All required comparisons pass"
+    return (status, passed, required, dict.fromkeys(rows, decision), reason), gate
+
+
 def evaluate_batch(batch, criteria, decisions=None):
     """Reclassify cached pair metrics without reading or aligning spectra again."""
     decisions = decisions or {}
     samples, pairs, regional, files, rescans, comparison = [], [], [], [], [], []
+    quick_rows = []
+    native = criteria.usda_algorithm == QUICK_COMPARE_VERSION
+    quick_groups = _native_groups(batch, criteria.reference_mode) if native else {}
+    active_quick = native and criteria.comparison_method == "USDA-style"
     for sample, scans in batch.groups.items():
         entries, group_error = batch.pair_data[sample]
+        expected = batch.expected_for(sample)
         edges, pair_rows = [], []
         for a, b, m, error in entries:
             status, reasons = classify_pair(m, criteria)
@@ -238,9 +428,11 @@ def evaluate_batch(batch, criteria, decisions=None):
             edges.append((a.filename, b.filename, status))
             row = {
                 "Sample ID": sample, "Batch": batch.batch_label,
-                "Replicate A": a.replicate, "Replicate B": b.replicate,
+                "Replicate A": a.replicate if a.replicate > 0 else None,
+                "Replicate B": b.replicate if b.replicate > 0 else None,
                 "File A": a.filename, "File B": b.filename,
                 "Similarity (%)": m["r"] * 100 if m else None,
+                "Pearson r (%)": m["r"] * 100 if m else None,
                 "Reference comparison": a.replicate == 1 or b.replicate == 1,
                 "RMSE (AU)": m["rmse"] if m else None,
                 "NRMSE (%)": m["nrmse"] if m else None,
@@ -276,27 +468,56 @@ def evaluate_batch(batch, criteria, decisions=None):
                     "Warning": warning,
                 })
         pairs.extend(pair_rows)
-        d = diagnose(scans, edges, batch.expected)
-        active, passed, required, recommendations, policy_reason = policy_decisions(
-            scans, entries, edges, criteria, batch.expected
-        )
-        # A failed input read/validation is never an acceptance, even in reference mode.
-        if any(scan.filename in batch.errors for scan in scans):
-            active = "Incomplete"
-            recommendations = dict.fromkeys(recommendations, "Pending review")
-            policy_reason = "Resolve invalid spectral input"
-        dual = compare_strategies(scans, entries, criteria.similarity, batch.expected)
+        d = diagnose(scans, edges, expected)
+        quick = quick_groups.get(sample)
+        dual = _method_comparison(batch, sample, criteria, criteria.similarity, quick)
+        native_rows = _native_scan_rows(batch, sample, quick, criteria) if native else {}
+        quick_rows.extend(native_rows.values())
+        gate = "Not enabled"
+        if native:
+            quick_decision, gate = _quick_policy(dual, native_rows)
+        if active_quick:
+            active, passed, required, recommendations, policy_reason = quick_decision
+        else:
+            active, passed, required, recommendations, policy_reason = policy_decisions(
+                scans, entries, edges, criteria, expected
+            )
+            if any(scan.filename in batch.errors for scan in scans):
+                active = "Incomplete"
+                recommendations = dict.fromkeys(recommendations, "Pending review")
+                policy_reason = "Resolve invalid spectral input"
         comparison.append({"Sample ID": sample, **dual, "Active all-pair QC": d["status"]})
         metrics = [m for _, _, m, _ in entries]
-        reasons = [row["Reason"] for row in pair_rows if row["Reason"]]
-        if group_error:
-            reasons.append(group_error)
-        reasons += [f"{key}: {value}" for key, value in group_issues(
-            scans, batch.expected
-        ).items() if value]
+        if active_quick:
+            reasons = [r for r in [dual["USDA reason"], policy_reason] if r]
+        else:
+            reasons = [row["Reason"] for row in pair_rows if row["Reason"]]
+            if group_error:
+                reasons.append(group_error)
+        issues = group_issues(scans, expected)
+        reasons += [f"{key}: {value}" for key, value in issues.items() if value]
+        if expected is not None and len(scans) != expected:
+            reasons.append(f"Found {len(scans)} scans; {expected} planned")
+        if len(scans) < 2:
+            reasons.append("At least two distinct scans are required to evaluate repeatability")
+        counts = Counter(s.replicate for s in scans)
+        unresolved = set(issues.get("unknown replicate ID", ()))
+        identified = {s.filename for s in scans if
+                      (s.replicate > 0 and counts[s.replicate] == 1)
+                      or (s.replicate == 0 and s.filename not in unresolved)}
+        comparable = {
+            scan.filename for a, b, metrics, _ in entries
+            if metrics is not None and a.filename in identified and b.filename in identified
+            for scan in (a, b)
+        }
+        scored = {name for name, row in native_rows.items() if row["USDA score (%)"] is not None}
         samples.append({
             "Sample ID": sample, "Batch": batch.batch_label,
-            "Replicates": len(scans), "Expected replicates": batch.expected,
+            "Replicates": len(scans),
+            "Comparable scans": len(comparable | scored),
+            "All-pairwise comparable scans": len(comparable), "USDA scored scans": len(scored),
+            "Expected replicates": expected,
+            "Plan completeness": plan_completeness(scans, expected),
             "Min similarity (%)": _extreme(metrics, "r", min, 100),
             "Max NRMSE (%)": _extreme(metrics, "nrmse", max),
             "Max RMSE (AU)": _extreme(metrics, "rmse", max),
@@ -308,6 +529,10 @@ def evaluate_batch(batch, criteria, decisions=None):
             "Active comparison method": criteria.comparison_method,
             "Decision strategy": criteria.decision_strategy,
             "USDA-style status": dual["USDA-style status"],
+            "Reference mode": criteria.reference_mode, "Reference file": dual["Reference file"],
+            "USDA min score (%)": dual["USDA-style min similarity (%)"],
+            "Weighting": next((r["Weighting"] for r in native_rows.values()), "Not applicable"),
+            "Advanced status": gate,
             "All-pairwise Pearson status": dual["All-pairwise Pearson status"],
             "Method agreement": dual["Method agreement"],
             "Suspected Replicate": d["suspected_replicate"],
@@ -335,19 +560,52 @@ def evaluate_batch(batch, criteria, decisions=None):
                 "Needs review": "No unambiguous retention decision",
             }[diag]
             recommendation = recommendations[name]
+            score_row = native_rows.get(name, {})
+            if active_quick:
+                status = score_row["Score status"]
+                detail = score_row["Reason"] or f"Quick Compare: {status}"
+                if name in batch.raw_errors or (status == "Incomplete" and name in quick.errors):
+                    diag = "Invalid"
+                elif status == "Pass" and score_row["Advanced status"] in (
+                    "Pass", "Not required", "Not enabled",
+                ):
+                    diag = "Consistent"
+                else:
+                    diag = "Needs review"
             if criteria.decision_strategy != "Conservative screening":
                 explanation = policy_reason
             elif recommendation == "Pending review":
                 explanation = policy_reason
             manual = decisions.get(name, {})
             action = manual.get("decision", "Pending review")
+            identity_issue = ""
+            rep_id = scan.replicate if scan.replicate > 0 else None
+            if scan.replicate == 0:
+                identity_issue = "Unknown replicate ID"
+                if name not in unresolved:
+                    identity_issue += " (scan identified by well)"
+            elif scan.replicate < 0:
+                identity_issue = "Invalid replicate ID"
+            elif counts[scan.replicate] > 1:
+                identity_issue = f"Duplicate replicate ID {scan.replicate}"
+            elif expected is not None and scan.replicate > expected:
+                identity_issue = f"Replicate ID exceeds the planned count of {expected}"
             file_row = {
                 "Sample ID": sample, "Batch": batch.batch_label,
-                "Replicate ID": scan.replicate, "Well": scan.well, "File Name": name,
+                "Replicate ID": rep_id, "Well": scan.well, "File Name": name,
+                "Identity issue": identity_issue,
+                "Reference mode": criteria.reference_mode, "Reference file": dual["Reference file"],
+                "USDA score (%)": score_row.get("USDA score (%)"),
+                "Score status": score_row.get("Score status", ""),
+                "USDA reason": score_row.get("Reason", ""),
+                "Threshold (%)": criteria.similarity, "USDA algorithm": criteria.usda_algorithm,
+                "Advanced status": score_row.get("Advanced status", "Not enabled"),
                 "File Diagnosis": diag, "Diagnosis detail": detail,
                 "Recommended decision": recommendation, "Recommendation reason": explanation,
                 "Read Error": (batch.read_errors or {}).get(name, ""),
-                "Input validation error": batch.errors.get(name, "")
+                "Diagnostic error": batch.errors.get(name, ""),
+                "Input validation error": (batch.raw_errors if active_quick else batch.errors)
+                .get(name, "")
                 if name not in (batch.read_errors or {}) else "",
                 "Pass pairs": sum(row["Pair QC"] == "Pass" for row in related),
                 "Review pairs": sum(row["Pair QC"] == "Review" for row in related),
@@ -380,12 +638,12 @@ def evaluate_batch(batch, criteria, decisions=None):
             files.append(file_row)
             if action == "Rescan required":
                 rescans.append({
-                    "Sample ID": sample, "File Name": name, "Replicate ID": scan.replicate,
+                    "Sample ID": sample, "File Name": name, "Replicate ID": rep_id,
                     "Type": "Confirmed rescan", "Reason": manual.get("reason", ""),
                 })
             if recommendation == "Rescan required" or diag == "Invalid":
                 rescans.append({
-                    "Sample ID": sample, "File Name": name, "Replicate ID": scan.replicate,
+                    "Sample ID": sample, "File Name": name, "Replicate ID": rep_id,
                     "Type": "Suggested inspection or rescan", "Reason": explanation,
                 })
         if active == "Fail" or (active == "Review" and not passed):
@@ -394,7 +652,7 @@ def evaluate_batch(batch, criteria, decisions=None):
                 "Type": "Whole sample review or rescan", "Reason": policy_reason,
             })
         if (criteria.decision_strategy == "Conservative screening"
-                and batch.expected == 3 and d["status"] == "Review" and d["passed"] == 2):
+                and expected == 3 and d["status"] == "Review" and d["passed"] == 2):
             rescans.append({
                 "Sample ID": sample, "File Name": "; ".join(d["review_candidates"]),
                 "Replicate ID": None, "Type": "Inspect file pair", "Reason": d["action"],
@@ -421,8 +679,11 @@ def evaluate_batch(batch, criteria, decisions=None):
             "Decision source": decision_source(manual),
         })
     sample_frame = pd.DataFrame(samples)
+    if not sample_frame.empty:
+        sample_frame["Expected replicates"] = sample_frame["Expected replicates"].astype("Int64")
     comparison_frame = pd.DataFrame(comparison, columns=[
-        "Sample ID", "Reference file", "USDA-style status", "USDA-style pairs passed",
+        "Sample ID", "Reference mode", "Reference file", "USDA algorithm", "USDA reason",
+        "USDA-style status", "USDA-style pairs passed",
         "USDA-style expected pairs", "USDA-style min similarity (%)",
         "All-pairwise Pearson status", "All-pairwise Pearson pairs passed",
         "All-pairwise expected pairs", "All-pairwise Pearson min similarity (%)",
@@ -430,29 +691,27 @@ def evaluate_batch(batch, criteria, decisions=None):
     ])
     sensitivity = []
     for threshold in sorted({99.3, 99.5, 99.6, 99.7, 99.8, criteria.similarity}):
-        comparable = comparison_frame.loc[
-            comparison_frame["Method agreement"] != "Not comparable"
-        ]
-        # Threshold comparison uses unrounded, cached pair metrics, not rounded exports.
-        u, a, agree, first_suspect = 0, 0, 0, 0
-        for sample in comparable["Sample ID"]:
-            row = compare_strategies(
-                batch.groups[sample], batch.pair_data[sample][0], threshold, batch.expected
-            )
-            u += row["USDA-style status"] == "Pass"
-            a += row["All-pairwise Pearson status"] == "Pass"
-            agree += row["Method agreement"] == "Agree"
-            first_suspect += row["Replicate 1 suspected (Pearson)"]
-        n = len(comparable)
+        rows = [_method_comparison(batch, sample, criteria, threshold, quick_groups.get(sample))
+                for sample in batch.groups]
+        counts = Counter((r["USDA-style status"], r["All-pairwise Pearson status"]) for r in rows)
+        usda_n = sum(c for (u, _), c in counts.items() if u != "Incomplete")
+        pearson_n = sum(c for (_, p), c in counts.items() if p != "Incomplete")
+        u = sum(c for (u, _), c in counts.items() if u == "Pass")
+        a = sum(c for (_, p), c in counts.items() if p == "Pass")
+        n = sum(c for statuses, c in counts.items() if "Incomplete" not in statuses)
+        agree = counts["Pass", "Pass"] + counts["Not pass", "Not pass"]
         sensitivity.append({
             "Threshold (%)": threshold, "Comparable samples": n,
-            "Not comparable": len(comparison_frame) - n,
+            "Not comparable": len(rows) - n, "USDA evaluable": usda_n,
+            "All-pairwise evaluable": pearson_n,
             "USDA-style pass": u, "All-pairwise Pearson pass": a,
-            "USDA-style pass rate (%)": 100 * u / n if n else None,
-            "All-pairwise pass rate (%)": 100 * a / n if n else None,
+            "USDA-style pass rate (%)": 100 * u / usda_n if usda_n else None,
+            "All-pairwise pass rate (%)": 100 * a / pearson_n if pearson_n else None,
             "Agreement (%)": 100 * agree / n if n else None,
-            "USDA pass / all-pair not pass": u - a,
-            "Replicate 1 suspected (triplets)": first_suspect,
+            "USDA pass / all-pair not pass": counts["Pass", "Not pass"],
+            "All-pair pass / USDA not pass": counts["Not pass", "Pass"],
+            "Replicate 1 suspected (triplets)": sum(r["Replicate 1 suspected (Pearson)"]
+                                                    for r in rows),
         })
     pair_frame = pd.DataFrame(pairs)
     file_frame = pd.DataFrame(files)
@@ -465,13 +724,21 @@ def evaluate_batch(batch, criteria, decisions=None):
     )
     review = file_frame.reindex(columns=[
         "Sample ID", "Replicate ID", "File Name", "File Diagnosis", "Recommended decision",
+        "Reference mode", "Reference file", "USDA score (%)", "Score status", "Threshold (%)",
         "Manual decision", "Decision source", "Manual reason", "Review timestamp",
     ])
     rescan_frame = pd.DataFrame(
         rescans, columns=["Sample ID", "File Name", "Replicate ID", "Type", "Reason"]
     )
     rescan_frame["Similarity threshold (%)"] = criteria.similarity
-    rescan_frame["QC mode"] = "Advanced" if criteria.advanced else "USDA-inspired"
+    rescan_frame["QC mode"] = "Advanced" if criteria.advanced else "Similarity only"
+    rescan_frame["Active comparison method"] = criteria.comparison_method
+    rescan_frame["USDA algorithm"] = criteria.usda_algorithm
+    rescan_frame["Reference mode"] = criteria.reference_mode
+    reference_files = {r["Sample ID"]: r["Reference file"] for r in comparison}
+    rescan_frame["Reference file"] = rescan_frame["Sample ID"].map(reference_files)
+    scores_by_file = {r["File Name"]: r["USDA score (%)"] for r in quick_rows}
+    rescan_frame["USDA score (%)"] = rescan_frame["File Name"].map(scores_by_file)
     rescan_frame["Batch"] = batch.batch_label
     sample_rescans = []
     for sample, scans in batch.groups.items():
@@ -497,11 +764,16 @@ def evaluate_batch(batch, criteria, decisions=None):
     statuses = sample_frame.get("Sample QC", pd.Series(dtype=str)).value_counts()
     evaluated = int(sum(statuses.get(key, 0) for key in ("Pass", "Review", "Fail")))
     overview = {
-        "Total OPUS files": len(batch.inventory), "Identified samples": len(samples),
+        "Total scans": len(batch.inventory), "Identified samples": len(samples),
         "Unmatched files": len(batch.unmatched),
         "Read errors": len(batch.read_errors or {}),
-        "Input validation errors": len(set(batch.errors) - set(batch.read_errors or {})),
+        "Input validation errors": len(
+            set(batch.raw_errors if active_quick else batch.errors) - set(batch.read_errors or {})
+        ),
+        "Diagnostic input errors": len(set(batch.errors) - set(batch.read_errors or {})),
+        "Native input validation errors": len(set(batch.raw_errors) - set(batch.read_errors or {})),
         "Evaluable samples": evaluated,
+        "Samples with unknown plan": sum(row["Expected replicates"] is None for row in samples),
         "Consistent": int(statuses.get("Pass", 0)),
         "Inconsistent": int(statuses.get("Fail", 0)),
         "Pending files": int(file_frame["Manual decision"].eq("Pending review").sum()),
@@ -531,6 +803,9 @@ def evaluate_batch(batch, criteria, decisions=None):
     settings = {
         "Directory": batch.directory, "Batch": batch.batch_label, "Pattern": batch.pattern,
         "Expected replicates": batch.expected, "Lower": batch.lower, "Upper": batch.upper,
+        "Sample plans": "Unknown plans use observed scans for pair counts; "
+                        "planned completeness stays unknown.",
+        "Pass rate denominator": "All identified samples; evaluable rate excludes Incomplete",
         "QC range mode": batch.range_mode,
         "Distinct native ranges": batch.native_range_count,
         "Native envelope minimum (cm⁻¹)": batch.native_envelope_lower,
@@ -539,12 +814,13 @@ def evaluate_batch(batch, criteria, decisions=None):
         "Effective maximum (cm⁻¹)": batch.effective_upper,
         "Exclude CO2 globally": batch.exclude_co2, "OPUS mode": "native_npt",
         "Regions": str(batch.regions), "Criteria": str(asdict(criteria)),
-        "Pearson threshold (%)": criteria.similarity, "Comparison": "strict >",
-        "Comparison strategy": "Dual evaluation (same Pearson metrics)",
-        "Reference strategy": "Replicate ID 1; Pearson only; not validated against Quick Compare",
+        "Pearson threshold (%)": criteria.similarity, "Pearson comparison": "strict >",
+        "USDA algorithm": criteria.usda_algorithm, "USDA threshold (%)": criteria.similarity,
+        "USDA comparison": ">=" if native else "strict >",
+        "Reference mode": criteria.reference_mode,
         "Review strategy": criteria.decision_strategy,
         "Active comparison method": criteria.comparison_method,
-        "Advanced gates": "Active required pairs only; dual comparison remains Pearson-only",
+        "Advanced gates": "NRMSE and regional RMSE; method comparison uses pure scores",
         "NRMSE denominator": "RMS of mean pair spectrum",
         "Threshold provenance": "User settings; NRMSE limits exploratory",
         "Absorbance block": "AB only",
@@ -558,6 +834,13 @@ def evaluate_batch(batch, criteria, decisions=None):
         "Agreed Spectra": agreed, "Review decisions": review,
         "Sample Rescan List": sample_rescan_frame,
         "Method Comparison": comparison_frame,
+        "USDA Scan Scores": pd.DataFrame(quick_rows, columns=[
+            "Sample ID", "File Name", "Replicate ID", "Reference mode", "Reference file",
+            "USDA algorithm", "Self comparison", "Required comparison", "USDA score (%)",
+            "Score status", "Threshold (%)", "Points", "Used minimum", "Used maximum",
+            "Weight", "Weight source", "Weighting", "Advanced status", "Advanced reason", "Reason",
+            "Advanced NRMSE (%)", "Advanced regional RMSE (AU)",
+        ]),
         "Threshold Sensitivity": pd.DataFrame(sensitivity),
         "Settings": pd.DataFrame(list(settings.items()), columns=["Field", "Value"]),
         "Threshold diagnostics": pd.DataFrame(diagnostics),

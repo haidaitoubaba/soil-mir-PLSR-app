@@ -107,7 +107,7 @@ def test_external_prediction_uses_reference_order_and_sample_mapping(
 ):
     axis = np.array([1000.0, 1001.0])
     spectra = {
-        "A_2.0": np.array([2.0, 20.0]),
+        "site/A_2.0": np.array([2.0, 20.0]),
         "A_1.0": np.array([1.0, 10.0]),
         "B_1.0": np.array([4.0, 40.0]),
     }
@@ -116,7 +116,7 @@ def test_external_prediction_uses_reference_order_and_sample_mapping(
             "Sample": ["A", "A", "B"],
             "File Name": [
                 "A_1.0",
-                "A_2.0",
+                "site/A_2.0",
                 "B_1.0",
             ],
             "Reference Value": [
@@ -148,7 +148,7 @@ def test_external_prediction_uses_reference_order_and_sample_mapping(
 
     assert replicate["File Name"].tolist() == [
         "A_1.0",
-        "A_2.0",
+        "site/A_2.0",
         "B_1.0",
     ]
     assert replicate["Sample"].tolist() == [
@@ -241,7 +241,7 @@ def test_external_library_uses_shared_alignment_and_cache(
     )
     monkeypatch.setattr(
         prediction,
-        "load_opus_spectra_cached",
+        "load_spectra_cached",
         lambda *args, **kwargs: (raw, stats),
     )
 
@@ -364,7 +364,7 @@ def test_external_library_accepts_reference_filenames_without_numeric_extension(
 
     monkeypatch.setattr(
         prediction,
-        "load_opus_spectra_cached",
+        "load_spectra_cached",
         fake_cached,
     )
 
@@ -413,7 +413,7 @@ def test_prediction_only_falls_back_to_readable_non_numeric_opus_files(
 
     monkeypatch.setattr(
         prediction,
-        "load_opus_spectra_cached",
+        "load_spectra_cached",
         fake_cached,
     )
 

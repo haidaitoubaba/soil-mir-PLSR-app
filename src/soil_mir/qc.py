@@ -4,15 +4,24 @@ from __future__ import annotations
 import re
 from collections import defaultdict
 from dataclasses import dataclass, field
+from functools import lru_cache
 from itertools import combinations
+from string import Formatter
+from urllib.parse import unquote
 
 import numpy as np
 
 from soil_mir.io.opus import resample_spectrum, validate_wavenumbers
+from soil_mir.quick_compare import ALGORITHM_VERSION as QUICK_COMPARE_VERSION
+from soil_mir.quick_compare import REPLICATE_1, SAMPLE_AVERAGE
+
+LEGACY_PEARSON_VERSION = "legacy_pearson_v1"
 
 PATTERNS = {
-    "NSSH": r"(?P<sample>.+)_(?P<replicate>[0-9]+)_(?P<well>[A-Za-z]+[0-9]+)\.[0-9]+",
-    "Sample_Replicate": r"(?P<sample>.+)_(?P<replicate>[0-9]+)\.[0-9]+",
+    "NSSH": "{sample}_{rep}_{well}",
+    "Sample_Replicate": "{sample}_{rep}",
+    "Sample-Well-Replicate": "{sample}-{well}-{rep}",
+    "SampleXSReplicate": "{sample}XS{rep}",
 }
 REGIONS = (
     (3600, 4000), (3000, 3600), (2800, 3000),
@@ -26,6 +35,7 @@ class Scan:
     sample: str
     replicate: int
     well: str = ""
+    rule: str = field(default="", compare=False)
 
 
 DECISION_STRATEGIES = ("Routine QC", "Conservative screening", "Best passing pair")
@@ -42,8 +52,16 @@ class Criteria:
     # Old programmatic callers and manifests retain RC4 semantics.
     decision_strategy: str = "Conservative screening"
     comparison_method: str = "All-pairwise"
+    reference_mode: str = REPLICATE_1
+    usda_algorithm: str = QUICK_COMPARE_VERSION
 
     def __post_init__(self):
+        if self.reference_mode not in (REPLICATE_1, SAMPLE_AVERAGE):
+            raise ValueError("Unknown USDA reference spectrum.")
+        if self.usda_algorithm not in (QUICK_COMPARE_VERSION, LEGACY_PEARSON_VERSION):
+            raise ValueError("Unknown USDA similarity algorithm.")
+        if self.usda_algorithm == LEGACY_PEARSON_VERSION and self.reference_mode != REPLICATE_1:
+            raise ValueError("Legacy Pearson uses replicate ID 1.")
         if self.decision_strategy not in DECISION_STRATEGIES:
             raise ValueError("Unknown QC decision strategy.")
         if self.comparison_method not in COMPARISON_METHODS:
@@ -61,57 +79,184 @@ class Criteria:
                 raise ValueError("Regional thresholds must be positive, finite and ordered.")
 
 
+@lru_cache(maxsize=128)
+def _identity_expression(rule):
+    """Compile a filename-stem template or a legacy named-group regular expression."""
+    template = PATTERNS.get(rule, rule)
+    if "(?P<" in template:
+        try:
+            expression = re.compile(template)
+        except re.error as exc:
+            raise ValueError(f"Invalid filename regular expression: {exc}") from exc
+        if not {"sample", "replicate"} <= expression.groupindex.keys():
+            raise ValueError("Pattern must contain named sample and replicate groups.")
+        return expression, True
+
+    fields = {"sample": ".+", "rep": "[0-9]+", "well": "[A-Za-z]+[0-9]+"}
+    parts = []
+    used = set()
+    adjacent_variable = False
+    for literal, name, width, conversion in Formatter().parse(template):
+        parts.append(re.escape(literal))
+        adjacent_variable = adjacent_variable and not literal
+        if name is None:
+            continue
+        if name not in fields or name in used or conversion:
+            raise ValueError("Use {sample}, {rep}, and optionally {well}, each once.")
+        if adjacent_variable and not width:
+            raise ValueError("Separate adjacent fields or specify a width such as {rep:02}.")
+        group = "replicate" if name == "rep" else name
+        value = fields[name]
+        if width:
+            if name != "rep" or not re.fullmatch("0?[1-9][0-9]?", width):
+                raise ValueError("Only the replicate field accepts a width, for example {rep:02}.")
+            value = f"[0-9]{{{int(width)}}}"
+        parts.append(f"(?P<{group}>{value})")
+        used.add(name)
+        adjacent_variable = not width
+    if not {"sample", "rep"} <= used:
+        raise ValueError("Filename template must contain {sample} and {rep}.")
+    return re.compile("".join(parts)), False
+
+
+def _scan_name_parts(filename):
+    """Keep the source key intact while parsing only the scan's own name."""
+    source, separator, identifier = filename.partition("::")
+    matrix = bool(separator and source.lower().endswith(".csv"))
+    name = unquote(identifier) if matrix else filename
+    extension = re.search(r"\.(?:[0-9]+|csv)$", name, re.IGNORECASE)
+    if extension:
+        return name, name[:extension.start()]
+    return (name, name) if matrix else (name, "")
+
+
+def _rule_matches(filename, name, stem, rule):
+    expression, regex = _identity_expression(rule)
+    # Existing custom expressions often include the numeric OPUS extension.
+    subjects = (name, stem) if regex and name != stem else (stem,)
+    for subject in subjects:
+        match = expression.fullmatch(subject)
+        if not match:
+            continue
+        sample, replicate = match.group("sample", "replicate")
+        if not sample or not sample.strip() or not re.fullmatch("[0-9]+", replicate or ""):
+            continue
+        if match.end("replicate") > len(stem):
+            continue
+        well = match.groupdict().get("well") or ""
+        return Scan(filename, sample, int(replicate), well, rule)
+    return None
+
+
+def match_filename(filename: str, pattern: str = "Auto") -> tuple[Scan | None, str]:
+    """Return a unique identity and rule, or the reason the scan needs review."""
+    name, stem = _scan_name_parts(filename)
+    if not stem:
+        return None, "No scan identifier or supported spectral file extension"
+    rules = PATTERNS if pattern == "Auto" else (pattern,)
+    matches = []
+    for rule in rules:
+        scan = _rule_matches(filename, name, stem, rule)
+        if scan is not None:
+            matches.append(scan)
+    if not matches:
+        return None, "No matching filename rule"
+    if len(set(matches)) > 1:
+        candidates = [
+            f"{scan.rule} (sample={scan.sample}, rep={scan.replicate}, well={scan.well or '—'})"
+            for scan in matches
+        ]
+        return None, "Ambiguous filename: " + "; ".join(candidates)
+    scan = matches[0]
+    if scan.replicate < 1:
+        return None, f"{scan.rule}: replicate ID must be greater than zero"
+    return scan, scan.rule
+
+
 def parse_filename(filename: str, pattern: str) -> Scan | None:
-    """Numeric OPUS extension is never used as replicate ID."""
-    if not re.search(r"\.[0-9]+$", filename):
-        return None
-    expression = re.compile(PATTERNS.get(pattern, pattern))
-    if not {"sample", "replicate"} <= expression.groupindex.keys():
-        raise ValueError("Pattern must contain named sample and replicate groups.")
-    match = expression.fullmatch(filename)
-    if not match:
-        return None
-    fields = match.groupdict()
-    sample, replicate = fields["sample"], fields["replicate"]
-    if not sample or not replicate or not re.fullmatch(r"[0-9]+", replicate):
-        return None
-    return Scan(filename, sample, int(replicate), fields.get("well") or "")
+    """Numeric OPUS extensions never supply replicate IDs."""
+    scan, _ = match_filename(filename, pattern)
+    return scan
 
 
 def group_filenames(filenames, pattern="Auto"):
-    """Do not mix naming rules or infer sample identity from input order."""
-    names = sorted(set(filenames))
-    if pattern == "Auto":
-        candidates = [
-            (name, [parse_filename(filename, name) for filename in names])
-            for name in PATTERNS
-        ]
-        scores = [sum(scan is not None for scan in scans) for _, scans in candidates]
-        best = max(scores)
-        winners = [candidate for candidate, score in zip(candidates, scores) if score == best]
-        if len(winners) > 1 and winners[0][1] != winners[1][1]:
-            raise ValueError("Ambiguous filename pattern; select an explicit rule.")
-        pattern = winners[0][0]
+    """Group each unambiguous scan independently and keep every unresolved file visible."""
+    if pattern != "Auto":
+        _identity_expression(pattern)
     groups = defaultdict(list)
     unmatched = []
-    for filename in names:
-        scan = parse_filename(filename, pattern)
+    rules = set()
+    for filename in sorted(set(filenames)):
+        scan, rule = match_filename(filename, pattern)
         if scan is None:
             unmatched.append(filename)
         else:
             groups[scan.sample].append(scan)
-    return dict(groups), unmatched, pattern
+            rules.add(rule)
+    detected = pattern
+    if pattern == "Auto":
+        if not rules:
+            detected = "No rule detected"
+        elif len(rules) == 1:
+            detected = next(iter(rules))
+        else:
+            detected = "Mixed: " + ", ".join(sorted(rules))
+    return dict(groups), unmatched, detected
+
+
+def validate_expected(expected):
+    if expected is not None and (type(expected) is not int or expected < 2):
+        raise ValueError("Expected replicates must be an integer >= 2.")
+
+
+def _well_identity(label):
+    value = label.strip().casefold()
+    if value in {"", "n/a", "na", "nan", "unknown", "none"}:
+        return ""
+    # A01 and A1 identify the same physical plate position.
+    match = re.fullmatch(r"([a-z]+)0*([0-9]+)", value)
+    return "".join(match.groups()) if match else value
 
 
 def group_issues(scans, expected=3):
-    if not isinstance(expected, int) or expected < 2:
-        raise ValueError("Expected replicates must be an integer >= 2.")
-    ids = [scan.replicate for scan in scans]
-    wanted = set(range(1, expected + 1))
+    validate_expected(expected)
+    ids = [scan.replicate for scan in scans if scan.replicate > 0]
+    wanted = set(range(1, expected + 1)) if expected is not None else set(ids)
     missing = sorted(wanted - set(ids))
     extra = sorted(set(ids) - wanted)
     duplicate = sorted({rep for rep in ids if ids.count(rep) > 1})
-    return {"missing": missing, "extra": extra, "duplicate": duplicate}
+    issues = {"missing": missing, "extra": extra, "duplicate": duplicate}
+    invalid = [s.filename for s in scans if s.replicate < 0]
+    if invalid:
+        issues["invalid replicate ID"] = invalid
+    unnumbered = [s.filename for s in scans if s.replicate == 0]
+    if unnumbered:
+        # Distinct physical positions identify scans without inventing a sequence.
+        wells = [_well_identity(s.well) for s in scans]
+        distinct_wells = all(wells) and len(set(wells)) == len(wells)
+        if expected is not None or not distinct_wells:
+            issues["unknown replicate ID"] = unnumbered
+        if expected is not None and missing:
+            issues["unverified planned IDs"] = missing
+            issues["missing"] = []
+    return issues
+
+
+def plan_completeness(scans, expected):
+    if expected is None:
+        return "Unknown"
+    issues = group_issues(scans, expected)
+    if issues["duplicate"]:
+        return "Conflicting IDs"
+    if "unknown replicate ID" in issues or "invalid replicate ID" in issues:
+        return "Unverified IDs"
+    if issues["missing"] and issues["extra"]:
+        return "Missing and extra"
+    if issues["missing"]:
+        return "Missing"
+    if issues["extra"]:
+        return "Extra"
+    return "Complete"
 
 
 def align_group(spectra, lower=600., upper=4000.):
@@ -215,24 +360,50 @@ def classify_pair(metrics, criteria):
         status = "Fail"
         reasons.append("Similarity at or below threshold")
     if criteria.advanced:
-        nrmse = metrics["nrmse"]
-        if nrmse > criteria.nrmse_pass:
-            reasons.append("NRMSE exceeds pass threshold")
-            if nrmse > criteria.nrmse_fail:
+        extra, details = classify_advanced(metrics, criteria)
+        reasons += details
+        if extra == "Invalid" or status == "Pass":
+            status = extra
+    return status, reasons
+
+
+def classify_advanced(metrics, criteria):
+    """Evaluate only diagnostic NRMSE and regional RMSE limits."""
+    if metrics is None or not np.isfinite(metrics["nrmse"]):
+        return "Invalid", ["Diagnostic metrics unavailable"]
+    nrmse = metrics["nrmse"]
+    reasons = []
+    status = "Pass"
+    if nrmse > criteria.nrmse_pass:
+        reasons.append("NRMSE exceeds pass threshold")
+        status = "Fail" if nrmse > criteria.nrmse_fail else "Review"
+    for region, (pass_limit, fail_limit) in criteria.regional_limits.items():
+        value = metrics.get("regional", {}).get(region)
+        if value is None or not np.isfinite(value):
+            return "Invalid", reasons + [f"Region {region} unavailable"]
+        if value > pass_limit:
+            reasons.append(f"Region {region} exceeds pass threshold")
+            if value > fail_limit:
                 status = "Fail"
             elif status == "Pass":
                 status = "Review"
-        for region, (pass_limit, fail_limit) in criteria.regional_limits.items():
-            value = metrics.get("regional", {}).get(region)
-            if value is None or not np.isfinite(value):
-                return "Invalid", reasons + [f"Region {region} unavailable"]
-            if value > pass_limit:
-                reasons.append(f"Region {region} exceeds pass threshold")
-                if value > fail_limit:
-                    status = "Fail"
-                elif status == "Pass":
-                    status = "Review"
     return status, reasons
+
+
+def quick_outcome(group, filenames, reference_mode, threshold, expected):
+    """Classify unrounded native scores. Self is displayed but never votes."""
+    names = list(filenames)
+    target = expected if expected is not None else len(names)
+    required = target if reference_mode == SAMPLE_AVERAGE else max(0, target - 1)
+    considered = [name for name in names
+                  if reference_mode == SAMPLE_AVERAGE or name != group.reference]
+    values = [group.scores.get(name) for name in considered]
+    valid = [value for value in values if value is not None and np.isfinite(value)]
+    passed = sum(value >= threshold for value in valid)
+    complete = (not group.reason and not group.errors and target >= 2 and len(names) == target
+                and len(considered) == len(valid) == required)
+    status = ("Pass" if passed == required else "Not pass") if complete else "Incomplete"
+    return status, passed, required, min(valid) if valid else None
 
 
 def compare_strategies(scans, entries, threshold, expected=3):
@@ -244,6 +415,7 @@ def compare_strategies(scans, entries, threshold, expected=3):
     ref = [s.filename for s in scans if s.replicate == 1]
     reference = ref[0] if len(ref) == 1 else ""
     names = {s.filename for s in scans}
+    target = expected if expected is not None else len(scans)
     wanted = {tuple(sorted(pair)) for pair in combinations(names, 2)}
     metrics = {}
     for a, b, m, _ in entries:
@@ -251,18 +423,19 @@ def compare_strategies(scans, entries, threshold, expected=3):
         metrics[tuple(sorted((a.filename, b.filename)))] = (
             float(value) if value is not None and np.isfinite(value) else None
         )
-    complete = (len(scans) == len(names) == expected and not any(
+    complete = (target >= 2 and len(scans) == len(names) == target and not any(
         group_issues(scans, expected).values()
     ) and len(entries) == len(metrics) and set(metrics) == wanted)
     reference_edges = [key for key in metrics if reference and reference in key]
     valid = complete and all(v is not None for v in metrics.values())
-    ref_valid = complete and len(reference_edges) == expected - 1 and all(
+    ref_pairs = max(0, target - 1)
+    ref_valid = complete and bool(reference) and len(reference_edges) == ref_pairs and all(
         metrics[key] is not None for key in reference_edges
     )
     ref_passes = sum(metrics[key] is not None and metrics[key] > threshold / 100
                      for key in reference_edges)
     all_passes = sum(v is not None and v > threshold / 100 for v in metrics.values())
-    ref_status = ("Pass" if ref_passes == expected - 1 else "Not pass") if ref_valid else (
+    ref_status = ("Pass" if ref_passes == ref_pairs else "Not pass") if ref_valid else (
         "Incomplete"
     )
     all_status = ("Pass" if all_passes == len(wanted) else "Not pass") if valid else (
@@ -278,11 +451,11 @@ def compare_strategies(scans, entries, threshold, expected=3):
         "Reference file": reference,
         "USDA-style status": ref_status,
         "USDA-style pairs passed": ref_passes,
-        "USDA-style expected pairs": expected - 1,
+        "USDA-style expected pairs": ref_pairs,
         "USDA-style min similarity (%)": 100 * min(ref_values) if ref_valid else None,
         "All-pairwise Pearson status": all_status,
         "All-pairwise Pearson pairs passed": all_passes,
-        "All-pairwise expected pairs": expected * (expected - 1) // 2,
+        "All-pairwise expected pairs": target * (target - 1) // 2,
         "All-pairwise Pearson min similarity (%)": 100 * min(all_values) if valid else None,
         "Method agreement": agreement,
         "Replicate 1 suspected (Pearson)": bool(
@@ -298,11 +471,12 @@ def diagnose(scans, pairs, expected=3):
     incomplete, invalid, or non-triple groups.
     """
     names = sorted(scan.filename for scan in scans)
+    target = expected if expected is not None else len(scans)
     issues = group_issues(scans, expected)
     wanted = {tuple(sorted(pair)) for pair in combinations(names, 2)}
     edges = {tuple(sorted((a, b))): status for a, b, status in pairs}
     allowed = {"Pass", "Review", "Fail", "Invalid"}
-    complete = (len(names) == expected and len(set(names)) == len(names)
+    complete = (target >= 2 and len(names) == target and len(set(names)) == len(names)
                 and not any(issues.values()) and set(edges) == wanted
                 and len(pairs) == len(edges)
                 and all(status in allowed - {"Invalid"} for status in edges.values()))
@@ -313,7 +487,8 @@ def diagnose(scans, pairs, expected=3):
     files = {name: "Undetermined" for name in names}
     if not complete:
         status = "Incomplete"
-        action = "Resolve grouping or invalid input, then rerun"
+        action = ("At least two distinct scans are required to evaluate repeatability"
+                  if len(names) < 2 else "Resolve grouping or invalid input, then rerun")
         files = {name: "Review required" for name in names}
     elif len(passed) == len(wanted):
         status = "Pass"
@@ -340,7 +515,7 @@ def diagnose(scans, pairs, expected=3):
         elif not passed:
             action = "Inspect or rescan entire sample"
     return {
-        "status": status, "passed": len(passed), "expected_pairs": expected*(expected-1)//2,
+        "status": status, "passed": len(passed), "expected_pairs": target * (target - 1) // 2,
         "suspected_file": suspect,
         "suspected_replicate": next((s.replicate for s in scans if s.filename == suspect), None),
         "review_candidates": candidates, "action": action, "files": files, **issues,
@@ -354,14 +529,15 @@ def policy_decisions(scans, entries, edges, criteria, expected=3):
     result = {name: "Pending review" for name in names}
     strategy = criteria.decision_strategy
     if strategy == "Routine QC":
+        target = expected if expected is not None else len(scans)
         required = [(a, b, status) for a, b, status in edges
                     if criteria.comparison_method == "All-pairwise"
                     or any(scan.replicate == 1 and scan.filename in (a, b) for scan in scans)]
-        count = expected * (expected - 1) // 2 if (
+        count = target * (target - 1) // 2 if (
             criteria.comparison_method == "All-pairwise"
-        ) else expected - 1
+        ) else max(0, target - 1)
         complete = (
-            len(names) == expected and len(set(names)) == expected
+            target >= 2 and len(names) == target and len(set(names)) == target
             and not any(group_issues(scans, expected).values())
             and len(required) == count
             and len({tuple(sorted((a, b))) for a, b, _ in required}) == count
@@ -369,7 +545,13 @@ def policy_decisions(scans, entries, edges, criteria, expected=3):
         )
         passed = sum(status == "Pass" for _, _, status in required)
         if not complete:
-            return "Incomplete", passed, count, result, "Resolve grouping or invalid input"
+            reason = "Resolve grouping or invalid input"
+            if len(names) < 2:
+                reason = "At least two distinct scans are required to evaluate repeatability"
+            elif (criteria.comparison_method == "USDA-style"
+                  and not any(s.replicate == 1 for s in scans)):
+                reason = "USDA-style comparison requires replicate ID 1"
+            return "Incomplete", passed, count, result, reason
         accepted = passed == count
         choice = "Keep" if accepted else "Rescan required"
         reason = "All required pairs pass" if accepted else "Required pair did not pass; rescan all"

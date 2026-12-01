@@ -1,4 +1,4 @@
-"""Create Cleanup v1 sessions from local reference workbooks and OPUS spectra."""
+"""Create Cleanup v1 sessions from local reference workbooks and OPUS or CSV spectra."""
 
 from collections import Counter
 from dataclasses import dataclass
@@ -14,7 +14,9 @@ from tempfile import TemporaryDirectory
 import numpy as np
 import pandas as pd
 
-from soil_mir.io.opus import OPUS_NATIVE, read_opus_spectrum
+from soil_mir.io.opus import OPUS_NATIVE
+from soil_mir.io.scan_sources import match_scan_keys, source_hashes
+from soil_mir.io.spectra import list_spectrum_names, read_spectrum, source_path
 
 from .calibration import apply_transform
 from .desktop_session import DesktopReview, compute_pca, fingerprint, record_history
@@ -23,7 +25,6 @@ from .offline import offline_html
 
 COLUMNS = ["Sample", "File Name", "Reference Value", "Group"]
 TRANSFORMS = {"none", "sqrt", "log", "log10", "cbrt", "boxcox", "yeojohnson"}
-OPUS_SUFFIXES = {f".{index}" for index in range(10)}
 
 
 @dataclass
@@ -48,14 +49,6 @@ def local_path(value, label, *, directory=False):
     if not exists:
         raise ValueError(f"{label.capitalize()} does not exist: {path}")
     return path.resolve(strict=True)
-
-
-def opus_paths(folder):
-    return sorted(
-        path
-        for path in folder.iterdir()
-        if not path.name.startswith(".") and path.suffix in OPUS_SUFFIXES and path.is_file()
-    )
 
 
 def metadata_text(value, default=""):
@@ -143,11 +136,11 @@ def inspect_inputs(workbook_path, spectra_path, output_path):
     workbook = local_path(workbook_path, "reference Excel")
     if workbook.suffix.lower() != ".xlsx":
         raise ValueError("Choose the original reference workbook in .xlsx format.")
-    spectra = local_path(spectra_path, "OPUS folder", directory=True)
+    spectra = local_path(spectra_path, "spectra folder", directory=True)
     parent = local_path(output_path, "session output folder", directory=True)
-    filenames = {path.name for path in opus_paths(spectra)}
+    filenames = set(list_spectrum_names(spectra))
     if not filenames:
-        raise ValueError(f"No OPUS files with extensions .0–.9 were found in {spectra}.")
+        raise ValueError(f"No OPUS or CSV spectra were found in {spectra}.")
     original = workbook.read_bytes()
     frames, configs, properties = {}, {}, []
     with pd.ExcelFile(BytesIO(original), engine="openpyxl") as book:
@@ -155,7 +148,8 @@ def inspect_inputs(workbook_path, spectra_path, output_path):
         for name in book.sheet_names:
             if not set(COLUMNS) <= set(book.parse(name, nrows=0)):
                 continue
-            frame = book.parse(name).dropna(how="all").reset_index(drop=True)
+            frame = book.parse(name, dtype={"Sample": object, "File Name": object})
+            frame = frame.dropna(how="all").reset_index(drop=True)
             metadata_name = name
             if name.endswith("_OPUS") and name not in metadata and name not in invalid:
                 metadata_name = name[:-5]
@@ -174,10 +168,11 @@ def inspect_inputs(workbook_path, spectra_path, output_path):
                     raise ValueError("Missing Property Metadata row.")
                 validate_frame(frame)
                 apply_transform(frame["Reference Value"].to_numpy(float), config["transform"])
-                missing = [file for file in frame["File Name"] if file not in filenames]
+                keys = match_scan_keys(frame["File Name"], filenames)
+                missing = [name for name, key in keys.items() if key not in filenames]
                 if missing:
                     raise ValueError(
-                        f"{len(missing)} missing OPUS file(s): {describe_files(missing)}."
+                        f"{len(missing)} missing spectrum record(s): {describe_files(missing)}."
                     )
                 frames[name] = frame
                 configs[name] = config
@@ -199,18 +194,23 @@ def file_signature(path):
 
 
 def read_library(folder, required, progress):
-    paths = opus_paths(folder)
-    if missing := sorted(required - {path.name for path in paths}):
-        raise ValueError(f"Missing OPUS files: {describe_files(missing)}.")
-    signatures = {path: file_signature(path) for path in paths}
-    library, hashes, failures = {}, {}, {}
-    for index, path in enumerate(paths, 1):
-        if index == 1 or index % 40 == 0 or index == len(paths):
-            progress(f"Reading OPUS spectra ({index:,} / {len(paths):,})…")
+    names = list_spectrum_names(folder)
+    requested = match_scan_keys(required, names)
+    if missing := sorted(set(requested.values()) - set(names)):
+        raise ValueError(f"Missing spectra: {describe_files(missing)}.")
+    paths = {key: source_path(folder, key) for key in names}
+    signatures = {path: file_signature(path) for path in set(paths.values())}
+    selected_keys = set(requested.values())
+    # Unreferenced rows in a shared CSV can belong to another laboratory or grid.
+    names = [name for name in names if "::" not in name or name in selected_keys]
+    digests = source_hashes(folder, selected_keys, fingerprint)
+    hashes = {name: digests[key] for name, key in requested.items()}
+    library, failures = {}, {}
+    for index, name in enumerate(names, 1):
+        if index == 1 or index % 40 == 0 or index == len(names):
+            progress(f"Reading spectra ({index:,} / {len(names):,})…")
         try:
-            library[path.name] = read_opus_spectrum(path, opus_axis_mode=OPUS_NATIVE)
-            if path.name in required:
-                hashes[path.name] = fingerprint(path)
+            library[name] = read_spectrum(folder / name, opus_axis_mode=OPUS_NATIVE)
         except (
             OSError,
             ValueError,
@@ -220,16 +220,18 @@ def read_library(folder, required, progress):
             OverflowError,
             StructError,
         ) as exc:
-            failures[path.name] = str(exc)
+            failures[name] = str(exc)
     needed_failures = [
-        f"{name} ({reason})" for name, reason in failures.items() if name in required
+        f"{name} ({reason})" for name, reason in failures.items() if name in selected_keys
     ]
     if needed_failures:
         raise ValueError(
-            f"{len(needed_failures)} unreadable OPUS file(s): {describe_files(needed_failures)}"
+            f"{len(needed_failures)} unreadable scans: {describe_files(needed_failures)}"
         )
     progress("Aligning spectra on the shared wavenumber grid…")
-    return align_library(library), signatures, hashes, failures
+    spectra, axis = align_library(library)
+    selected = {name: spectra[key] for name, key in requested.items()}
+    return (selected, axis), signatures, hashes, failures
 
 
 def align_library(library):
@@ -355,10 +357,10 @@ def create_session(inputs, selected, progress):
         if failures:
             record_history(
                 state,
-                f"Skipped {len(failures)} unreferenced unreadable OPUS files: "
+                f"Skipped {len(failures)} unreferenced unreadable spectrum records: "
                 f"{describe_files(list(failures))}",
             )
-        record_history(state, "Created Cleanup session from reference Excel and OPUS spectra (web)")
+        record_history(state, "Created Cleanup session from reference workbook and spectra")
         progress("Verifying inputs and saving the session…")
         with (stage / "session.json").open("x", encoding="utf-8") as file:
             json.dump(state, file, indent=2, allow_nan=False, default=serialize_cell)
@@ -369,15 +371,18 @@ def create_session(inputs, selected, progress):
         )
         if fingerprint(inputs.workbook) != inputs.workbook_hash:
             raise ValueError("The reference Excel changed. Run Check inputs again.")
-        if set(opus_paths(inputs.spectra)) != signatures.keys() or any(
+        current = list_spectrum_names(inputs.spectra)
+        if {source_path(inputs.spectra, key) for key in current} != signatures.keys() or any(
             file_signature(path) != signature for path, signature in signatures.items()
         ):
-            raise ValueError("The OPUS folder changed during import. Run Check inputs again.")
-        if any(fingerprint(inputs.spectra / name) != digest for name, digest in hashes.items()):
-            raise ValueError("An OPUS spectrum changed during import. Run Check inputs again.")
+            raise ValueError("The spectra folder changed during import. Run Check inputs again.")
+        keys = match_scan_keys(hashes, current)
+        measured = source_hashes(inputs.spectra, keys.values(), fingerprint)
+        if any(measured[keys[name]] != digest for name, digest in hashes.items()):
+            raise ValueError("A spectrum changed during import. Run Check inputs again.")
         review.source = publish_session(stage, inputs.parent)
         review.suggested_path = review.destination_suggestion()
-    warning = f" Skipped {len(failures)} unreferenced unreadable OPUS files." if failures else ""
+    warning = f" Skipped {len(failures)} unreadable, unreferenced scans." if failures else ""
     return review, warning
 
 

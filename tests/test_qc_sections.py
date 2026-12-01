@@ -37,7 +37,7 @@ def test_qc_sections_keep_batch_review_and_filter(tmp_path, monkeypatch):
         evaluations.append(True)
         return original(*args, **kwargs)
 
-    monkeypatch.setattr(spectral_qc, "load_opus_spectra_cached", read)
+    monkeypatch.setattr(spectral_qc, "load_spectra_cached", read)
     monkeypatch.setattr(spectral_qc, "evaluate_batch", evaluate)
     app = AppTest.from_file(PAGE, default_timeout=30).run()
     assert not app.exception
@@ -73,3 +73,129 @@ def test_qc_sections_keep_batch_review_and_filter(tmp_path, monkeypatch):
     assert any("Input files have changed" in w.value for w in app.warning)
     assert not any(w.label == "Save Excel QC report" for w in app.button)
     assert len(reads) == 1
+
+
+def test_quick_reference_changes_review_and_saved_snapshot(tmp_path, monkeypatch):
+    import io
+    import json
+
+    import pandas as pd
+    from streamlit.runtime.memory_media_file_storage import MemoryMediaFileStorage
+
+    from soil_mir.services.qc_manifest import manifest_id
+
+    downloads = {}
+    store_file = MemoryMediaFileStorage.load_and_get_id
+
+    def capture_file(storage, path_or_data, mimetype, kind, filename=None):
+        result = store_file(storage, path_or_data, mimetype, kind, filename)
+        if filename and filename.startswith("USDA_Scan_Scores_"):
+            downloads["scores"] = path_or_data
+        return result
+
+    monkeypatch.setattr(MemoryMediaFileStorage, "load_and_get_id", capture_file)
+    axis = np.linspace(500., 4100., 901)
+    for rep in (1, 2, 3):
+        values = 1 + np.sin(axis / 170.) + rep * .001 * np.cos(axis / 70.)
+        np.savetxt(tmp_path / f"S_{rep}.csv", np.column_stack((axis, values)),
+                   delimiter=",", header="wavenumber_cm_1,absorbance", comments="")
+    output = tmp_path / "output"
+    app = AppTest.from_file(PAGE, default_timeout=30).run()
+    app.text_input(key="_rc6_value_qc_dir").set_value(str(tmp_path)).run()
+    app.text_input(key="_rc6_value_qc_output").set_value(str(output)).run()
+    assert app.radio(key="_rc6_value_qc_reference_mode").value == "Replicate 1"
+    button(app, "Run QC").click().run()
+    assert not app.exception
+    scores = app.session_state["rc6_qc_tables"]["USDA Scan Scores"]
+    assert scores["Self comparison"].sum() == 1 and scores["Required comparison"].sum() == 2
+    reference_row = scores[scores["Self comparison"]].iloc[0]
+    assert reference_row["Score status"] == "Pass"
+    assert round(reference_row["USDA score (%)"], 2) == 100
+    section(app, "Review")
+    button(app, "Apply recommended decisions to unreviewed files").click().run()
+    assert len(app.session_state["qc_reviews"]) == 3
+    section(app, "Export")
+    app.radio(key="_rc6_value_qc_export_view").set_value("USDA scan scores").run()
+    assert not app.exception
+    csv_scores = pd.read_csv(io.BytesIO(downloads["scores"]))
+    assert csv_scores["File Name"].tolist() == scores["File Name"].tolist()
+    assert np.allclose(csv_scores["USDA score (%)"], scores["USDA score (%)"], atol=1e-12)
+    button(app, "Save Excel QC report").click().run()
+    exported = pd.read_excel(next(output.glob("Spectral_QC_Report_*.xlsx")), "USDA Scan Scores")
+    assert exported["Score status"].tolist() == scores["Score status"].tolist()
+    assert np.allclose(exported["USDA score (%)"], scores["USDA score (%)"], atol=1e-12)
+    button(app, "Save review snapshot").click().run()
+    original = json.loads(next(output.glob("QC_*/QC_Manifest.json")).read_text())
+    section(app, "Calibration")
+    confirm = next(w for w in app.checkbox if w.label.startswith("Confirm suggested Keep"))
+    confirm.check().run()
+    button(app, "Freeze reviewed spectra for calibration").click().run()
+    assert not app.exception
+    frozen = json.loads(Path(app.session_state["qc_frozen"]).read_text())
+    assert frozen["selection"]["frozen"] and len(frozen["selection"]["retained"]) == 3
+    section(app, "Setup")
+    app.radio(key="_rc6_value_qc_reference_mode").set_value("Sample average").run()
+    section(app, "Diagnostics")
+    assert "qc_frozen" not in app.session_state and not app.session_state["qc_reviews"]
+    scores = app.session_state["rc6_qc_tables"]["USDA Scan Scores"]
+    assert scores["Required comparison"].sum() == 3 and scores["Weight"].eq(1).all()
+    assert scores["Weighting"].eq("Equal weights (default 1)").all()
+    assert "Only all-pairwise passed" in app.radio(key="_rc6_value_qc_comparison_view").options
+    section(app, "Export")
+    # Historical snapshot fixture retains its recorded results and decisions.
+    historical = dict(frozen, schema=1)
+    historical["automatic_results"] = {
+        "Sample QC": [{"Sample ID": "S", "Sample QC": "Pass"}],
+        "Review decisions": [{"File Name": "S_1.csv", "Manual decision": "Keep"}],
+    }
+    historical["criteria"] = {k: v for k, v in original["criteria"].items()
+                              if k not in {"usda_algorithm", "reference_mode"}}
+    historical["manifest_id"] = manifest_id(historical)
+    uploader = app.file_uploader[0]
+    uploader.upload("older.json", json.dumps(historical).encode(), "application/json").run()
+    assert not app.exception
+    assert any("Historical Pearson" in w.value for w in app.markdown)
+    assert any("read-only" in w.value for w in app.info)
+    assert any("Frozen selection" in w.value for w in app.caption)
+    assert not any(w.label == "Restore saved review" for w in app.button)
+    assert not app.session_state["qc_reviews"]
+    section(app, "Setup")
+    app.radio(key="_rc6_value_qc_reference_mode").set_value("Replicate 1").run()
+    section(app, "Export")
+    app.file_uploader[0].clear().upload(
+        "current.json", json.dumps(original).encode(), "application/json"
+    ).run()
+    button(app, "Restore saved review").click().run()
+    assert not app.exception
+    assert app.session_state["qc_reviews"] == original["decisions"]
+
+
+def test_changed_weight_source_invalidates_average_review(tmp_path):
+    import os
+
+    axis = np.linspace(500., 4100., 201)
+    files = [tmp_path / f"S_{rep}.csv" for rep in (1, 2)]
+    for f in files:
+        np.savetxt(f, np.column_stack((axis, 1.2 + np.sin(axis / 100.))), delimiter=",",
+                   header="wavenumber_cm_1,absorbance", comments="")
+    app = AppTest.from_file(PAGE, default_timeout=30).run()
+    app.text_input(key="_rc6_value_qc_dir").set_value(str(tmp_path)).run()
+    app.number_input(key="_rc6_value_qc_expected").set_value(2).run()
+    button(app, "Run QC").click().run()
+    section(app, "Review")
+    button(app, "Apply recommended decisions to unreviewed files").click().run()
+    assert len(app.session_state["qc_reviews"]) == 2
+    section(app, "Setup")
+    f = files[0]
+    stat = f.stat()
+    data = f.read_bytes()
+    pos = data.index(b",", data.index(b"\n")) + 3
+    f.write_bytes(data[:pos] + b"5" + data[pos + 1:])
+    os.utime(f, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+    app.radio(key="_rc6_value_qc_reference_mode").set_value("Sample average").run()
+    assert not app.exception
+    assert any("Run QC again in Setup" in w.value for w in app.error)
+    assert app.session_state["rc7_qc_stale_reason"]
+    assert not app.session_state["qc_reviews"] and "rc6_qc_tables" not in app.session_state
+    section(app, "Export")
+    assert not any(w.label == "Save Excel QC report" for w in app.button)

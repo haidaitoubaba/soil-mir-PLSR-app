@@ -9,13 +9,14 @@ import joblib
 import numpy as np
 import pandas as pd
 
-from soil_mir.io.cache import OpusCacheStats, load_opus_spectra_cached
+from soil_mir.io.cache import OpusCacheStats
+from soil_mir.io.scan_sources import reference_keys
+from soil_mir.io.spectra import list_spectrum_names, load_spectra_cached
 from soil_mir.io.opus import (
     OPUS_LEGACY,
     OPUS_NATIVE,
     align_spectral_library,
     crop_spectrum,
-    list_opus_files,
     validate_wavenumbers,
 )
 from soil_mir.metrics import (
@@ -276,7 +277,7 @@ def _load_readable_external_candidates(
 
     for path in candidates:
         try:
-            loaded, stats = load_opus_spectra_cached(
+            loaded, stats = load_spectra_cached(
                 directory,
                 [path.name],
                 cache_root=cache_root,
@@ -344,20 +345,22 @@ def load_external_opus_library(
         )
         if not requested:
             raise ValueError(
-                "The external reference does not contain any OPUS file names."
+                "The external reference does not contain any scan IDs or filenames."
             )
-        raw, cache_stats = load_opus_spectra_cached(
+        resolved = reference_keys(spectra_dir, requested)
+        loaded, cache_stats = load_spectra_cached(
             spectra_dir,
-            requested,
+            list(resolved.values()),
             cache_root=cache_root,
             opus_axis_mode=opus_axis_mode,
         )
+        raw = {name: loaded[key] for name, key in resolved.items()}
     else:
-        files = list_opus_files(spectra_dir)
+        files = list_spectrum_names(spectra_dir)
         if files:
-            raw, cache_stats = load_opus_spectra_cached(
+            raw, cache_stats = load_spectra_cached(
                 spectra_dir,
-                [path.name for path in files],
+                files,
                 cache_root=cache_root,
                 opus_axis_mode=opus_axis_mode,
             )
@@ -515,13 +518,7 @@ def predict_external_dataset(
     matching the authoritative external-prediction script.
     """
     _validate_bundle(bundle)
-    spectra_lookup = {
-        Path(path).name: np.asarray(
-            spectrum,
-            dtype=float,
-        )
-        for path, spectrum in spectra.items()
-    }
+    spectra_lookup = {str(key): np.asarray(values, dtype=float) for key, values in spectra.items()}
     if not spectra_lookup:
         raise ValueError(
             "No external spectra were loaded."
@@ -562,17 +559,24 @@ def predict_external_dataset(
                 .to_numpy()
             )
     else:
-        file_names = sorted(spectra_lookup)
-        sample_ids = np.asarray(
-            file_names,
-            dtype=str,
-        )
+        file_names = sorted(Path(key).name for key in spectra_lookup)
+        sample_ids = np.asarray(file_names, dtype=str)
 
-    missing = [
-        name
-        for name in file_names
-        if name not in spectra_lookup
-    ]
+    # CSV scan IDs can contain slashes. Existing path-based callers can still
+    # supply full paths against a workbook containing only the basename.
+    by_basename = {}
+    for key in spectra_lookup:
+        by_basename.setdefault(Path(key).name, []).append(key)
+    resolved = {}
+    for name in file_names:
+        if name in spectra_lookup:
+            resolved[name] = name
+        elif name in by_basename:
+            candidates = by_basename[name]
+            if len(candidates) > 1:
+                raise ValueError(f"Ambiguous external spectrum basename: {name}")
+            resolved[name] = candidates[0]
+    missing = [name for name in file_names if name not in resolved]
     if missing:
         raise FileNotFoundError(
             f"{len(missing)} external spectra were not found. "
@@ -581,7 +585,7 @@ def predict_external_dataset(
 
     X_external_raw = np.vstack(
         [
-            spectra_lookup[name]
+            spectra_lookup[resolved[name]]
             for name in file_names
         ]
     )

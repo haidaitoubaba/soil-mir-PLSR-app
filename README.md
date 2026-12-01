@@ -3,31 +3,58 @@
 Local-first Streamlit application for soil MIR PLSR calibration, nested validation, model export,
 run history, and prediction.
 
-## Spectral QC (v0.3.0)
+## Spectra sources and replicate QC
 
-Open **Spectral QC** directly, choose an OPUS folder, preview the automatically grouped
-replicates and run QC without a reference workbook. The default strict Pearson threshold
-is 99.6%, editable (e.g. 99.3%). Advanced mode adds exploratory NRMSE and optional regional
-limits. These are repeatability checks, not proof of accuracy or OPUS Quick Compare equivalence.
-Inspect exact suspect filenames and pair metrics, review spectra, export Excel and rescan lists.
-Optional CSV/XLSX identity mapping uses `File Name`, `Sample`, and `Replicate` (recommended).
-Use one lab/instrument/batch per run. By default QC reads the full native absorbance range from OPUS metadata and uses the
-common measured interval, reports actual bounds, and never extrapolates. Choose Manual to enforce full
-coverage of specified bounds. An unevaluable batch has no numeric pass rate. Save and restore local JSON review snapshots; freeze a
-selection only after manual confirmation. On Run, optionally enter the frozen manifest path;
-file SHA-256 fingerprints and authoritative reference Sample IDs are validated before filtering.
-No original spectra are changed. Existing PLSR and Predict workflows remain available without QC.
+Choose a local folder containing Bruker OPUS files, CSV spectra, or both. Spectral QC,
+Modeling Data, Predict, and new Cleanup sessions use the same spectral reader. CSV inputs
+use measured wavenumbers in cm⁻¹ and absorbance. Ascending and descending axes are accepted.
+
+| CSV layout | Example headers | Scan identity |
+| --- | --- | --- |
+| One spectrum per file | `wavenumber_cm_1,absorbance` | Filename |
+| Multiple scans in one long table | `spectrum_id,wavenumber_cm_1,absorbance` | One scan per distinct `spectrum_id` |
+
+A long table can include `sample_id`, `source_replicate`, `measurement_position` and
+`laboratory`. When multiple laboratories occur in the source, choose one in QC Setup.
+Reference workbooks can use a unique in-table scan ID or the exact qualified key shown in the
+preview (for example, `scans.csv::25333XS01.0`). An exclusion applies to that individual scan.
+
+In **Spectral QC → Setup**, **Auto** recognizes mixed naming styles including `471-H1-1.0`,
+`25333XS01.0`, and existing underscore conventions. Inspect sample IDs, replicate numbers and
+wells before running QC. **Custom** accepts field templates such as `{sample}-{well}-{rep}`
+or `{sample}XS{rep}`, and advanced regular expressions. An optional CSV/XLSX identity mapping
+uses `File Name`, `Sample`, `Replicate` and optionally `Well`. This is a separate input
+from the measured spectra.
+
+Set a batch replicate target, then use **Edit expected replicates by sample** for exceptions.
+A mapping may also supply `Expected replicates` per sample. For historical scans, choose
+**Planned count unknown**. Inspect **Plan completeness** separately from **Sample QC**.
+A single scan cannot establish repeatability. Under **Routine QC → USDA-style**, choose
+**Replicate 1** (the identified replicate, including its displayed self score) or **Sample average**.
+The latter weights each scan by its measured scan count (ASS), using weight 1 where unavailable.
+The reference is built on the first ordered scan's grid within the sample's common measured range.
+
+Quick Compare scores raw absorbance on the reference grid from 600 to 4000 cm⁻¹, excluding
+660–680 and 2275–2400 cm⁻¹, with each retained interval extended by one native point at either
+end. The target scan must cover the retained reference points and each of the three bands must
+be represented. A score at or above the threshold (default 99.6%) passes at full precision.
+All-pairwise Pearson and regional diagnostics use the diagnostic range and CO₂ settings.
+Review file scores and sample decisions, export the report, or freeze a reviewed selection.
+Review exports
+copy single-scan files and write selected long-table scans to individual CSV files with a source
+key and checksums in the export index. The decision folder includes an identity mapping for
+reopening extracted table scans in QC. Original input files stay in place.
 
 ## Cleanup before modelling
 
 Open **Cleanup**, the first page under **Calibration**, to create a session or reopen an
-existing version 1 session. Choose the reference workbook, OPUS folder, and output folder
+existing version 1 session. Choose the reference workbook, spectra folder, and output folder
 in Cleanup, or reuse paths already inspected in **Modeling Data**. New sessions read the
-native OPUS grid used for PLSR calibration. Existing sessions retain their saved spectra
+measured spectral grid used for PLSR calibration. Existing sessions retain their saved spectra
 and review decisions.
 
 Complete the PCA and Half A/B reviews, then export the cleaned dataset from the Cleanup
-workbench. Click **Use in PLSR** to load the cleaned workbook and original OPUS folder
+workbench. Click **Use in PLSR** to load the cleaned workbook and original spectra folder
 into **Modeling Data**. Inspect them to apply the inputs, then open **Configuration**
 to choose properties. Open **Run** for preflight and validation. Data Overview lists the
 reviewed properties. Exclusions apply per property and the original OPUS files stay in place.
@@ -37,11 +64,11 @@ reviewed properties. Exclusions apply per property and the original OPUS files s
 Use **Spectral QC** directly for daily scan checks. If your modeling inputs are ready,
 open **Modeling Data** directly.
 
-1. **Modeling Data** — choose any local Bruker OPUS directory, reference workbook, and results directory. On macOS and Windows, native Browse buttons are available; successful selections are remembered as the last-used paths. Auto-detected legacy layouts are suggestions only and are never selected automatically. Property sheets are also never preselected; the user explicitly chooses which properties to inspect or model.
+1. **Modeling Data** — choose a local OPUS / CSV spectra directory, reference workbook, and results directory. On macOS and Windows, native Browse buttons are available; successful selections are remembered as the last-used paths. Auto-detected legacy layouts are suggestions only and are never selected automatically. Property sheets are also never preselected; the user explicitly chooses which properties to inspect or model.
 2. **Configuration** — select properties and validation/model-search settings.
 3. **Run** — run an explicit preflight feasibility check first, review its Pass/Fail table, then start nested validation in a responsive background job. Live progress remains visible, the run can be safely cancelled at scientific checkpoints, and incomplete runs remain resumable without repeating completed property/method combinations.
 4. **Results** — review outer-validation metrics, predictions, model selection, and saved artifacts.
-5. **Predict** — choose a final model directly from Run History or browse to any compatible `.joblib`, then apply it to an external OPUS directory in either prediction-only or external-validation mode. External validation uses the reference worksheet's exact `File Name` → `Sample` mapping, allows only the authoritative script's ≤0.25 cm⁻¹ endpoint tolerance by default, reports validation metrics, and exports a four-sheet Excel workbook.
+5. **Predict** — choose a final model directly from Run History or browse to any compatible `.joblib`, then apply it to an external OPUS / CSV spectra directory in either prediction-only or external-validation mode. External validation uses the reference worksheet's exact `File Name` → `Sample` mapping, allows only the authoritative script's ≤0.25 cm⁻¹ endpoint tolerance by default, reports validation metrics, and exports a four-sheet Excel workbook.
 6. **Run History** — reopen persistent summaries and saved artifacts from earlier runs.
 
 The full research dataset is intentionally **not** committed to Git. GitLab CI uses small
@@ -136,10 +163,12 @@ model compatibility.
 - **Automated checks**: 187 tests passed on the previously merged feature commit;
   release-preparation changes undergo their own CI checks before tagging.
 
-Release archives for the current version are created **only** by the GitLab `v0.2.4` tag pipeline:
+## Current downloads
 
-- macOS: `soil-mir-app-v0.2.4-mac.tar.gz`
-- Windows: `soil-mir-app-v0.2.4-windows.zip`
+The [latest GitHub release](https://github.com/haidaitoubaba/soil-mir-PLSR-app/releases/latest) carries the two archives built by the official GitLab tag pipeline and their SHA-256 checksums.
+
+- macOS: extract the `-mac.tar.gz` archive and open `run_app.command`.
+- Windows: extract the `-windows.zip` archive and open `run_app.bat`.
 
 Both remain local-first Python distributions that require Python 3.10+ and
 first-launch internet access. The macOS archive is not a signed/notarized `.app`;
@@ -160,7 +189,8 @@ QC visualization can preview modeling preprocessing methods without changing acc
 Batch review applies unambiguous recommendations only and preserves recorded decisions.
 Agreed Spectra exports automatic recommendations separately from reviewed Keep and rescan lists.
 
-Dual evaluation reports replicate-ID-1 Pearson reference comparison (USDA-style) alongside
-all-pair Pearson comparison from the same cached metrics. Advanced acceptance and review
-remain all-pairwise; sensitivity tables use comparable complete groups only. Quick Compare
-numerical equivalence is not established.
+Method Comparison reports Quick Compare and all-pairwise Pearson (strictly above the threshold)
+separately. Threshold Sensitivity counts disagreements in both directions. Each file's USDA
+result is distinct from the whole-sample recommendation and the reviewer's decision. Earlier
+QC snapshots retain their historical Pearson results and frozen selections. Re-evaluating
+under the new scoring rules requires a new review.

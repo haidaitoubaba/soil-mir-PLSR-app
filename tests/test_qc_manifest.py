@@ -27,7 +27,7 @@ def test_mapping_and_frozen_selection(tmp_path, monkeypatch):
     x = np.sin(axis / 100)
     raw = {names[0]: (x, axis), names[1]: (x, axis), names[2]: (-x, axis)}
     monkeypatch.setattr(
-        spectral_qc, "load_opus_spectra_cached", lambda *args, **kwargs: (raw, None)
+        spectral_qc, "load_spectra_cached", lambda *args, **kwargs: (raw, None)
     )
     batch = spectral_qc.prepare_batch(tmp_path, mapping=mapping)
     criteria = Criteria()
@@ -41,6 +41,11 @@ def test_mapping_and_frozen_selection(tmp_path, monkeypatch):
     payload = build_manifest(batch, criteria, tables, decisions, freeze=True)
     path = save_manifest(tmp_path / "QC_Manifest.json", payload)
     restored = read_manifest(path)
+    from soil_mir.services.qc_manifest import review_matches_inputs
+    assert review_matches_inputs(restored, batch)
+    old_preset = {**restored, "input": {**restored["input"], "pattern": "NSSH"}}
+    assert review_matches_inputs(old_preset, batch)
+    assert not review_matches_inputs({**old_preset, "groups": {}}, batch)
     validate_manifest(restored, tmp_path, frozen=True)
     assert restored["selection"]["retained"] == names[:2]
     columns = ColumnConfig()
@@ -83,7 +88,7 @@ def test_qc_filter_calibration_integration(tmp_path, monkeypatch):
     x = np.sin(axis / 100)
     raw = {name: (x if i < 2 else -x, axis) for i, name in enumerate(names)}
     monkeypatch.setattr(
-        spectral_qc, "load_opus_spectra_cached", lambda *args, **kwargs: (raw, None)
+        spectral_qc, "load_spectra_cached", lambda *args, **kwargs: (raw, None)
     )
     batch = spectral_qc.prepare_batch(folder)
     criteria = Criteria()
@@ -101,7 +106,7 @@ def test_qc_filter_calibration_integration(tmp_path, monkeypatch):
         return ({n: raw[n] for n in filenames},
                 OpusCacheStats(0, len(filenames), len(filenames), None))
 
-    monkeypatch.setattr(calibration, "load_opus_spectra_cached", cache)
+    monkeypatch.setattr(calibration, "load_spectra_cached", cache)
     dataset = calibration.load_calibration_dataset(
         folder, workbook, "STC", 600., 4000., False, qc_manifest=payload
     )
@@ -123,7 +128,7 @@ def test_manifest_detects_same_size_edit_before_freeze(tmp_path, monkeypatch):
     x = np.sin(axis / 100)
     raw = {name: (x, axis) for name in names}
     monkeypatch.setattr(
-        spectral_qc, "load_opus_spectra_cached", lambda *args, **kwargs: (raw, None)
+        spectral_qc, "load_spectra_cached", lambda *args, **kwargs: (raw, None)
     )
     batch = spectral_qc.prepare_batch(tmp_path)
     criteria = Criteria()
@@ -147,7 +152,7 @@ def test_optional_reason_and_edit_sync(tmp_path, monkeypatch):
     # Opposite centered signals with a positive baseline keep NRMSE defined.
     raw = {name: (x if i < 2 else 2 - x, axis) for i, name in enumerate(names)}
     monkeypatch.setattr(
-        spectral_qc, "load_opus_spectra_cached", lambda *args, **kwargs: (raw, None)
+        spectral_qc, "load_spectra_cached", lambda *args, **kwargs: (raw, None)
     )
     batch = spectral_qc.prepare_batch(tmp_path)
     tables = spectral_qc.evaluate_batch(batch, Criteria())
@@ -181,7 +186,7 @@ def test_export_decision_spectra_copies_and_verifies(tmp_path, monkeypatch):
     x = np.sin(axis / 100)
     raw = {name: (x, axis) for name in names}
     monkeypatch.setattr(
-        spectral_qc, "load_opus_spectra_cached", lambda *args, **kwargs: (raw, None)
+        spectral_qc, "load_spectra_cached", lambda *args, **kwargs: (raw, None)
     )
     batch = spectral_qc.prepare_batch(source)
     criteria = Criteria()
@@ -271,7 +276,7 @@ def test_unreviewed_source_and_pending_recommendation(tmp_path, monkeypatch):
     axis = np.linspace(600, 4000, 341)
     raw = {name: (2 + np.sin(axis / 100 + i), axis) for i, name in enumerate(names)}
     monkeypatch.setattr(
-        spectral_qc, "load_opus_spectra_cached", lambda *args, **kwargs: (raw, None)
+        spectral_qc, "load_spectra_cached", lambda *args, **kwargs: (raw, None)
     )
     batch = spectral_qc.prepare_batch(tmp_path)
     decisions = {
@@ -346,7 +351,7 @@ def test_routine_report_and_manifest(tmp_path, monkeypatch):
     axis = np.linspace(600, 4000, 341)
     raw = {name: (2 + np.sin(axis / 100 + i), axis) for i, name in enumerate(names)}
     monkeypatch.setattr(
-        spectral_qc, "load_opus_spectra_cached", lambda *args, **kwargs: (raw, None)
+        spectral_qc, "load_spectra_cached", lambda *args, **kwargs: (raw, None)
     )
     batch = spectral_qc.prepare_batch(tmp_path)
     criteria = Criteria(decision_strategy="Routine QC", comparison_method="USDA-style")
@@ -358,3 +363,64 @@ def test_routine_report_and_manifest(tmp_path, monkeypatch):
     payload = build_manifest(batch, criteria, tables, decisions)
     assert payload["criteria"]["comparison_method"] == "USDA-style"
     assert payload["criteria"]["decision_strategy"] == "Routine QC"
+
+
+def test_reference_review_round_trip_and_historical_selection(tmp_path):
+    from soil_mir.services.qc_manifest import (
+        manifest_id, review_matches_criteria, saved_score_method,
+    )
+
+    values = np.linspace(1, 2, 200)
+    for rep in range(1, 4):
+        pd.DataFrame({"cm-1": np.linspace(595, 4005, len(values)), "absorbance": values}).to_csv(
+            tmp_path / f"S_{rep}.csv", index=False,
+        )
+    batch = spectral_qc.prepare_batch(tmp_path)
+    first = Criteria(decision_strategy="Routine QC", comparison_method="USDA-style")
+    average = Criteria(decision_strategy="Routine QC", comparison_method="USDA-style",
+                       reference_mode="Sample average")
+    reviews = {"S_1.csv": {"decision": "Keep", "reason": "original review"}}
+    tables = spectral_qc.evaluate_batch(batch, average, reviews)
+    saved = build_manifest(batch, average, tables, reviews, freeze=True)
+    assert saved["score_rules"]["USDA comparison"] == ">="
+    assert saved["criteria"]["reference_mode"] == "Sample average"
+    assert len(saved["automatic_results"]["USDA Scan Scores"]) == 3
+    assert review_matches_criteria(saved, average)
+    assert not review_matches_criteria(saved, first)
+    # A schema-1 archive keeps its own identity, frozen choices and strict Pearson meaning.
+    historical = {**saved, "schema": 1, "criteria": dict(saved["criteria"])}
+    for key in ("reference_mode", "usda_algorithm"):
+        del historical["criteria"][key]
+    del historical["score_rules"]
+    historical["manifest_id"] = manifest_id(historical)
+    old = read_manifest(save_manifest(tmp_path / "old.json", historical))
+    validate_manifest(old, tmp_path, frozen=True)
+    assert "Historical Pearson" in saved_score_method(old)
+    assert old["selection"] == saved["selection"] and old["decisions"] == reviews
+    assert not review_matches_criteria(old, first)
+
+
+def test_long_table_export_preserves_measured_scan_weights(tmp_path):
+    from soil_mir.quick_compare import read_scan_weights
+    from soil_mir.services.qc_manifest import export_decision_spectra
+
+    folder = tmp_path / "source"
+    folder.mkdir()
+    axis = np.linspace(590, 4010, 512)
+    frames = [pd.DataFrame({
+        "scan_id": f"S_{rep}", "wavenumber_cm_1": axis,
+        "absorbance": 1 + np.sin(axis / 100 + rep / 100), "ASS": weight,
+    }) for rep, weight in enumerate([32, 96], 1)]
+    pd.concat(frames).to_csv(folder / "runs.csv", index=False)
+    batch = spectral_qc.prepare_batch(folder, expected=2)
+    rule = Criteria(decision_strategy="Routine QC", comparison_method="USDA-style",
+                    reference_mode="Sample average")
+    tables = spectral_qc.evaluate_batch(batch, rule)
+    choices = {name: {"decision": "Keep"} for name in batch.raw}
+    out, _ = export_decision_spectra(batch, tables, choices, ["Keep"], tmp_path / "out", rule)
+    index = pd.read_csv(out / "Exported_Spectra.csv")
+    assert index["USDA score (%)"].min() > 99.6
+    exported = [p.name for p in (out / "Keep").glob("scan_*.csv")]
+    assert sorted(read_scan_weights(out / "Keep", exported).values()) == [
+        (32, "CSV ASS"), (96, "CSV ASS"),
+    ]

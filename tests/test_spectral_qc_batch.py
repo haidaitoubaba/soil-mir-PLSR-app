@@ -24,7 +24,7 @@ def test_standalone_batch_threshold_and_report(tmp_path, monkeypatch):
         calls.append(files)
         return raw, None
 
-    monkeypatch.setattr(spectral_qc, "load_opus_spectra_cached", read)
+    monkeypatch.setattr(spectral_qc, "load_spectra_cached", read)
     batch = spectral_qc.prepare_batch(tmp_path)
     result = spectral_qc.evaluate_batch(batch, Criteria())
     sample = result["Sample QC"].iloc[0]
@@ -55,8 +55,8 @@ def test_bad_file_does_not_abort_batch(tmp_path, monkeypatch):
             raise ValueError("unreadable")
         return np.sin(axis / 100), axis
 
-    monkeypatch.setattr(spectral_qc, "load_opus_spectra_cached", bad_cache)
-    monkeypatch.setattr(spectral_qc, "read_opus_spectrum", read)
+    monkeypatch.setattr(spectral_qc, "load_spectra_cached", bad_cache)
+    monkeypatch.setattr(spectral_qc, "read_spectrum", read)
     batch = spectral_qc.prepare_batch(tmp_path)
     result = spectral_qc.evaluate_batch(batch, Criteria())
     assert result["Sample QC"].iloc[0]["Sample QC"] == "Incomplete"
@@ -80,7 +80,7 @@ def test_auto_shared_range_accepts_native_opus_endpoints(tmp_path, monkeypatch):
         for axis in [axis1 if i < 3 else axis2]
     }
     monkeypatch.setattr(
-        spectral_qc, "load_opus_spectra_cached", lambda *args, **kwargs: (raw, None)
+        spectral_qc, "load_spectra_cached", lambda *args, **kwargs: (raw, None)
     )
     batch = spectral_qc.prepare_batch(tmp_path)
     assert batch.effective_lower == 650.2
@@ -113,7 +113,7 @@ def test_auto_range_ignores_unmatched_and_unreadable(tmp_path, monkeypatch):
     raw = {name: (np.sin(axis/100), axis) for name in names}
     raw["unknown.0"] = (np.sin(narrow/100), narrow)
     monkeypatch.setattr(
-        spectral_qc, "load_opus_spectra_cached", lambda *args, **kwargs: (raw, None)
+        spectral_qc, "load_spectra_cached", lambda *args, **kwargs: (raw, None)
     )
     batch = spectral_qc.prepare_batch(tmp_path)
     assert batch.effective_lower == 600
@@ -165,7 +165,7 @@ def test_agreed_export_and_apply_recommendations(tmp_path, monkeypatch):
                                     x, x + .05*noise, x - .05*noise]):
         raw[name] = (values, axis)
     monkeypatch.setattr(
-        spectral_qc, "load_opus_spectra_cached", lambda *args, **kwargs: (raw, None)
+        spectral_qc, "load_spectra_cached", lambda *args, **kwargs: (raw, None)
     )
     batch = spectral_qc.prepare_batch(tmp_path)
     criteria = Criteria()
@@ -190,7 +190,7 @@ def test_preview_is_not_qc_preprocessing(tmp_path, monkeypatch):
     x = 1 + np.sin(axis / 100)
     raw = {name: (x * (i + 1) + i, axis) for i, name in enumerate(names)}
     monkeypatch.setattr(
-        spectral_qc, "load_opus_spectra_cached", lambda *args, **kwargs: (raw, None)
+        spectral_qc, "load_spectra_cached", lambda *args, **kwargs: (raw, None)
     )
     batch = spectral_qc.prepare_batch(tmp_path)
     before = spectral_qc.evaluate_batch(batch, Criteria())["Pairwise QC"]
@@ -219,7 +219,7 @@ def test_dual_evaluation_uses_cached_pearson_and_reference_id(tmp_path, monkeypa
         calls.append(1)
         return raw, None
 
-    monkeypatch.setattr(spectral_qc, "load_opus_spectra_cached", read)
+    monkeypatch.setattr(spectral_qc, "load_spectra_cached", read)
     batch = spectral_qc.prepare_batch(tmp_path)
     tables = spectral_qc.evaluate_batch(batch, Criteria())
     comp = tables["Method Comparison"]

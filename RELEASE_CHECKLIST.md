@@ -1,11 +1,10 @@
-# macOS v0.2.3 Release Candidate Checklist
+# macOS Release Candidate Checklist
 
-This checklist validates the macOS distribution for the cross-platform v0.2.3 release. Do not add
-product features while completing it.
+Run these checks on the macOS package for the candidate being evaluated.
 
 ## Automated release gate
 
-- [ ] `pyproject.toml` and `src/soil_mir/__init__.py` both report `0.2.3`.
+- [ ] The versions in `pyproject.toml` and `src/soil_mir/__init__.py` match the release version.
 - [ ] GitLab `ci_config_check` passes.
 - [ ] All 11 preprocessing methods appear in Configuration; all four legacy
       methods remain selected by default.
@@ -45,4 +44,4 @@ loses/corrupts saved work, or breaks the core Data -> Configuration -> Run -> Re
 workflow.
 
 The macOS distribution remains local-first and Python-based. It requires Python 3.10+ and
-first-launch internet access. A signed/notarized standalone macOS `.app` is not part of v0.2.3.
+first-launch internet access.

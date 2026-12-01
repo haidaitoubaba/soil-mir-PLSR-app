@@ -8,7 +8,9 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 
-from soil_mir.io.opus import OPUS_LEGACY, OPUS_NATIVE, list_opus_files
+from soil_mir.io.opus import OPUS_LEGACY, OPUS_NATIVE
+from soil_mir.io.scan_sources import reference_keys
+from soil_mir.io.spectra import list_spectrum_names, source_path
 from soil_mir.services.model_catalog import list_model_catalog, model_file_identity
 from soil_mir.ui_models import render_model_preview, select_catalog_model
 from soil_mir.ui_state import remember_widget, request_section, reset_remembered, section_navigation
@@ -31,7 +33,7 @@ from soil_mir.services.prediction import (
 
 st.title("Predict")
 st.caption(
-    "Apply a saved final model to external local OPUS spectra."
+    "Apply a saved final model to external OPUS or CSV spectra."
 )
 
 
@@ -88,7 +90,7 @@ def apply_model(path, entry=None):
 
 
 def path_widget(label, key, *, kind, prompt, placeholder):
-    text_col, browse_col = st.columns([5, 1])
+    text_col, browse_col = st.columns([5, 1], vertical_alignment="bottom")
     if browse_col.button("Browse…", key=f"browse_{key}", use_container_width=True):
         try:
             path = choose_local_path(kind, prompt=prompt)
@@ -235,15 +237,15 @@ if model_path:
 
 if section == "Input Data":
     spectra_dir = path_widget(
-        "External OPUS spectra directory", "soil_mir_predict_spectra_input",
-        kind="directory", prompt="Choose external OPUS spectra folder",
+        "External spectra source folder (OPUS / CSV)", "soil_mir_predict_spectra_input",
+        kind="directory", prompt="Choose external spectra folder",
         placeholder="/path/to/external/spectra",
     )
     mode = remember_widget(
         st, "radio", "Prediction mode", key="predict_mode",
         options=["External validation", "Prediction only"], horizontal=True,
         help="External validation uses exact File Name → Sample mapping and measured values. "
-             "Prediction only treats each OPUS file as its own sample.",
+             "Prediction only treats each scan as its own sample.",
     )
     reference_excel, reference_sheet = "", ""
     if mode == "External validation":
@@ -356,22 +358,24 @@ def input_identity():
         reference_id = (fingerprint(reference_excel), reference_sheet)
         cached = state.get("rc6_predict_reference_frame")
         if not cached or cached[0] != reference_id:
-            frame = pd.read_excel(Path(reference_excel).expanduser(), sheet_name=reference_sheet)
+            frame = pd.read_excel(Path(reference_excel).expanduser(), sheet_name=reference_sheet,
+                                  dtype={"Sample": object, "File Name": object})
             state.rc6_predict_reference_frame = (reference_id, frame)
         reference = state.rc6_predict_reference_frame[1]
         if "File Name" not in reference.columns:
             raise ValueError("Reference sheet is missing the File Name column.")
         names = list(dict.fromkeys(str(value).strip() for value in reference["File Name"]
                                   if str(value).strip()))
-        paths = [directory / name for name in names]
+        resolved = reference_keys(directory, names)
+        paths = [source_path(directory, key) for key in resolved.values()]
     else:
-        paths = list_opus_files(directory)
+        paths = [source_path(directory, name) for name in list_spectrum_names(directory)]
         if not paths:
             paths = sorted(p for p in directory.iterdir()
                            if p.is_file() and not p.name.startswith("."))
     if not paths:
         raise ValueError("No external spectra files were found.")
-    inventory = tuple(fingerprint(path) for path in paths)
+    inventory = tuple(fingerprint(path) for path in dict.fromkeys(paths))
     identity = (state.rc6_predict_model_identity, str(directory), inventory, mode,
                 reference_id, axis_mode, crop_min, crop_max, limits)
     digest = hashlib.sha256(json.dumps(identity, default=str).encode()).hexdigest()
