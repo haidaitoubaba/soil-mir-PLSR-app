@@ -2,6 +2,9 @@
 from __future__ import annotations
 
 from copy import deepcopy
+
+from soil_mir.io.scan_sources import match_scan_keys, source_hashes
+from soil_mir.io.spectra import source_path
 import hashlib
 import json
 import shutil
@@ -12,14 +15,19 @@ from pathlib import Path
 import pandas as pd
 
 from soil_mir import __version__
-from soil_mir.qc import Criteria, Scan, group_filenames
+from soil_mir.quick_compare import read_scan_weights
+from soil_mir.qc import (
+    LEGACY_PEARSON_VERSION, QUICK_COMPARE_VERSION, Criteria, Scan, group_filenames,
+    group_issues, validate_expected,
+)
 
-SCHEMA = 1
+SCHEMA = 2
+SUPPORTED_SCHEMAS = (1, SCHEMA)
 DECISIONS = {"Pending review", "Keep", "Exclude", "Rescan required"}
 
 
 def read_mapping(source, *, excel=False, sheet_name=0):
-    """Read only identity columns; preserve textual identifiers and exact filenames."""
+    """Read scan identities and optional planned counts, preserving textual IDs."""
     reader = pd.read_excel if excel else pd.read_csv
     kwargs = {"sheet_name": sheet_name} if excel else {}
     frame = reader(source, dtype=str, keep_default_na=False, **kwargs)
@@ -35,14 +43,66 @@ def read_mapping(source, *, excel=False, sheet_name=0):
         if not name or not sample.strip() or name in result:
             raise ValueError(f"Empty or duplicate mapping identity: {name!r}")
         rep = row.get("Replicate", "").strip()
-        if rep and not rep.isdigit():
-            raise ValueError(f"Replicate must be numeric: {name}")
+        if rep and (not rep.isdecimal() or int(rep) < 1):
+            raise ValueError(f"Replicate must be a positive integer: {name}")
         result[name] = {"sample": sample, "replicate": int(rep) if rep else 0,
                         "well": row.get("Well", "")}
+        count = row.get("Expected replicates", "").strip()
+        if count:
+            if not count.isdecimal() or int(count) < 2:
+                raise ValueError(f"Expected replicates must be an integer >= 2: {name}")
+            result[name]["expected"] = int(count)
+    _mapping_expectations(result)
     return result
 
 
-def resolve_groups(names, pattern, mapping=None):
+def _mapping_expectations(mapping):
+    plans = {}
+    sources = {}
+    for name, row in (mapping or {}).items():
+        if "expected" not in row:
+            continue
+        sample, count = row["sample"], row["expected"]
+        validate_expected(count)
+        if sample in plans and plans[sample] != count:
+            raise ValueError(
+                f"Conflicting expected replicates for {sample}: {sources[sample]} "
+                f"specifies {plans[sample]}, {name} specifies {count}."
+            )
+        plans[sample] = count
+        sources[sample] = name
+    return plans
+
+
+def resolve_expected(groups, expected=3, mapping=None, expected_overrides=None):
+    """Resolve the batch default, mapping plan, then explicit per-sample edits."""
+    validate_expected(expected)
+    plans = _mapping_expectations(mapping)
+    for sample, count in (expected_overrides or {}).items():
+        if sample not in groups:
+            raise ValueError(f"Expected replicates override refers to an absent sample: {sample}")
+        validate_expected(count)
+        plans[sample] = count
+    return {sample: plans.get(sample, expected) for sample in groups}
+
+
+def resolve_groups(names, pattern, mapping=None, *, embedded=None):
+    if mapping is None and embedded and pattern == "Auto":
+        native = {name: row for name, row in embedded.items() if row.get("sample_id")}
+        if native:
+            groups, unmatched, detected = group_filenames(set(names) - native.keys(), pattern)
+            for name, row in native.items():
+                sample = row["sample_id"]
+                label = str(row.get("source_replicate") or "").strip()
+                rep = (int(label) if label.isdecimal() and int(label) > 0 else -1) if label else 0
+                scan = Scan(name, sample, rep,
+                            row.get("measurement_position", ""), rule="CSV metadata")
+                groups.setdefault(sample, []).append(scan)
+            label = "CSV metadata" if len(native) == len(names) else f"CSV metadata + {detected}"
+            return groups, unmatched, label
+    if mapping is not None:
+        resolved = match_scan_keys(mapping, names)
+        mapping = {resolved[key]: row for key, row in mapping.items()}
     if mapping is None:
         return group_filenames(names, pattern)
     unknown = set(mapping) - set(names)
@@ -61,6 +121,8 @@ def criteria_dict(criteria):
         "nrmse_pass": criteria.nrmse_pass, "nrmse_fail": criteria.nrmse_fail,
         "decision_strategy": criteria.decision_strategy,
         "comparison_method": criteria.comparison_method,
+        "reference_mode": criteria.reference_mode,
+        "usda_algorithm": criteria.usda_algorithm,
         "regional_limits": [
             [list(region), list(limits)] for region, limits in sorted(
                 criteria.regional_limits.items()
@@ -71,10 +133,26 @@ def criteria_dict(criteria):
 
 def criteria_from_dict(payload):
     data = dict(payload)
+    # Existing snapshots predate Quick Compare. Keep their original interpretation.
+    data.setdefault("usda_algorithm", LEGACY_PEARSON_VERSION)
     data["regional_limits"] = {
         tuple(region): tuple(limits) for region, limits in data.get("regional_limits", [])
     }
     return Criteria(**data)
+
+
+def saved_score_method(payload):
+    criteria = criteria_from_dict(payload["criteria"])
+    if criteria.comparison_method == "All-pairwise":
+        return "All-pairwise Pearson (strict >)"
+    if criteria.usda_algorithm == LEGACY_PEARSON_VERSION:
+        return "Historical Pearson against replicate 1 (strict >)"
+    return f"OPUS Quick Compare · {criteria.reference_mode} (≥)"
+
+
+def review_matches_criteria(payload, criteria):
+    """Check the exact rules before applying a saved decision to the active run."""
+    return criteria_from_dict(payload["criteria"]) == criteria
 
 
 def digest_file(path):
@@ -97,8 +175,10 @@ def manifest_id(payload):
 
 def input_settings(batch):
     return {
+        **({"laboratory": batch.laboratory} if batch.laboratory is not None else {}),
         "directory": batch.directory, "pattern": batch.pattern, "batch_label": batch.batch_label,
         "expected": batch.expected, "lower": batch.lower, "upper": batch.upper,
+        **({"expected_overrides": batch.expected_overrides} if batch.expected_overrides else {}),
         "exclude_co2": batch.exclude_co2, "regions": [list(r) for r in batch.regions],
         "mapping": batch.mapping, "opus_axis_mode": "native_npt",
         "range_mode": batch.range_mode, "effective_lower": batch.effective_lower,
@@ -106,24 +186,42 @@ def input_settings(batch):
     }
 
 
-def _inventory(directory):
+def review_matches_inputs(payload, batch):
+    """Allow the retired NSSH preset only when every resolved identity still agrees."""
+    current = input_settings(batch)
+    saved = dict(payload["input"])
+    if saved.get("pattern") == "NSSH":
+        saved["pattern"] = current["pattern"]
+    if saved != current:
+        return False
+    groups = {
+        scan.filename: (scan.sample, scan.replicate, scan.well)
+        for scans in batch.groups.values() for scan in scans
+    }
+    old = {name: (row["sample"], row.get("replicate") or 0, row.get("well") or "")
+           for name, row in payload["groups"].items()}
+    return old == groups
+
+
+def _inventory(directory, laboratory=None):
     # Lazy import avoids a dependency cycle.
     from soil_mir.services.spectral_qc import file_inventory
 
-    return file_inventory(directory)
+    return file_inventory(directory, laboratory)
 
 
 def fingerprints(batch):
-    if _inventory(batch.directory) != batch.inventory:
-        raise ValueError("OPUS files changed since QC; rerun before saving.")
+    if _inventory(batch.directory, batch.laboratory) != batch.inventory:
+        raise ValueError("Spectra files changed since QC; rerun before saving.")
     result = []
+    hashes = source_hashes(batch.directory, batch.content_hashes, digest_file)
     for name, size, mtime in batch.inventory:
         result.append({"filename": name, "size": size, "mtime_ns": mtime,
-                       "sha256": digest_file(Path(batch.directory) / name)})
+                       "sha256": hashes[name]})
         if result[-1]["sha256"] != batch.content_hashes[name]:
-            raise ValueError(f"OPUS file content changed since QC: {name}")
-    if _inventory(batch.directory) != batch.inventory:
-        raise ValueError("OPUS files changed during fingerprinting; rerun QC.")
+            raise ValueError(f"Source file content changed since QC: {name}")
+    if _inventory(batch.directory, batch.laboratory) != batch.inventory:
+        raise ValueError("Spectra files changed during fingerprinting; rerun QC.")
     return result
 
 
@@ -213,38 +311,83 @@ def decision_export_rows(file_table, decisions, choices):
 
 
 def export_decision_spectra(batch, tables, decisions, choices, destination, criteria):
-    """Copy byte-identical OPUS files into a new directory; never edit the source."""
+    """Export individual reviewed scans to a new directory."""
     rows = decision_export_rows(tables["File QC"], decisions, choices)
     if not rows:
         raise ValueError("No spectra match the selected decisions.")
+    scan_scores = tables["USDA Scan Scores"].set_index("File Name").to_dict("index")
+    for row in rows:
+        score = scan_scores.get(row["File Name"], {})
+        for column in ("Reference mode", "Reference file", "USDA score (%)", "Score status",
+                       "Threshold (%)", "Weight", "Weight source", "Used minimum", "Used maximum",
+                       "Points"):
+            row[column] = score.get(column)
     source = Path(batch.directory).resolve()
     target = Path(destination).expanduser().resolve()
     if target == source or source in target.parents:
         raise ValueError("Choose an export location outside the original spectra directory.")
-    if _inventory(source) != batch.inventory:
-        raise ValueError("OPUS files changed since QC; rerun before exporting.")
+    if _inventory(source, batch.laboratory) != batch.inventory:
+        raise ValueError("Spectra files changed since QC; rerun before exporting.")
+    hashes = source_hashes(source, [row["File Name"] for row in rows], digest_file)
     for row in rows:
         name = row["File Name"]
         if Path(name).name != name or name not in batch.content_hashes:
             raise ValueError(f"Invalid source filename: {name}")
-        if digest_file(source / name) != batch.content_hashes[name]:
-            raise ValueError(f"OPUS file content changed since QC: {name}")
+        if hashes[name] != batch.content_hashes[name]:
+            raise ValueError(f"Source file content changed since QC: {name}")
     target.parent.mkdir(parents=True, exist_ok=True)
     target.mkdir(exist_ok=False)
     try:
+        identities = {scan.filename: scan for scans in batch.groups.values() for scan in scans}
+        mapping_rows = defaultdict(list)
+        matrix_folders = set()
+        matrix_weights = read_scan_weights(source, [row["File Name"] for row in rows
+                                                    if "::" in row["File Name"]])
+        reserved = {row["File Name"].casefold() for row in rows if "::" not in row["File Name"]}
         for row in rows:
             name = row["File Name"]
             folder = target / EXPORT_FOLDERS[row["Decision"]]
             folder.mkdir(exist_ok=True)
-            copied = folder / name
-            shutil.copy2(source / name, copied)
-            checksum = digest_file(copied)
-            if checksum != batch.content_hashes[name]:
-                raise ValueError(f"Copy verification failed: {name}")
-            row["SHA-256"] = checksum
+            if "::" in name:
+                # The parent table also contains unselected scans. Export just this record.
+                token = hashlib.sha256(name.encode()).hexdigest()
+                copied = folder / f"scan_{token}.csv"
+                while copied.name.casefold() in reserved or copied.exists():
+                    copied = copied.with_name("_" + copied.name)
+                matrix_folders.add(folder)
+                if name not in batch.raw:
+                    raise ValueError(f"Cannot export unreadable CSV scan: {name}")
+                values, axis = batch.raw[name]
+                spectrum = pd.DataFrame({"wavenumber_cm_1": axis, "absorbance": values})
+                weight, weight_source = matrix_weights[name]
+                if weight_source == "CSV ASS":
+                    spectrum["ASS"] = weight
+                spectrum.to_csv(copied, index=False, mode="x")
+                row["Source SHA-256"] = hashes[name]
+            else:
+                copied = folder / name
+                shutil.copy2(source_path(source, name), copied)
+                if digest_file(copied) != batch.content_hashes[name]:
+                    raise ValueError(f"Copy verification failed: {name}")
+            row["SHA-256"] = digest_file(copied)
             row["Relative path"] = copied.relative_to(target).as_posix()
-        if _inventory(source) != batch.inventory:
-            raise ValueError("OPUS files changed during export; rerun QC.")
+            if name in identities:
+                scan = identities[name]
+                mapping_rows[folder].append({
+                    "File Name": copied.name, "Sample": scan.sample,
+                    "Replicate": scan.replicate if scan.replicate > 0 else "",
+                    "Well": scan.well, "Expected replicates": batch.expected_for(scan.sample),
+                    "Source scan key": name,
+                })
+        for folder in matrix_folders:
+            if not mapping_rows[folder]:
+                continue
+            mapping_file = folder / "Identity_mapping.csv"
+            while mapping_file.exists():
+                mapping_file = mapping_file.with_name("_" + mapping_file.name)
+            pd.DataFrame(mapping_rows[folder]).to_csv(mapping_file, index=False, mode="x")
+        if _inventory(source, batch.laboratory) != batch.inventory:
+            raise ValueError("Spectra files changed during export; rerun QC.")
         pd.DataFrame(rows).to_csv(
             target / "Exported_Spectra.csv", index=False, encoding="utf-8-sig"
         )
@@ -272,7 +415,8 @@ def review_selection(batch, tables, decisions, *, freeze=False,
             raise ValueError(f"Invalid review decision for {name}")
         if not isinstance(decision.get("reason", ""), str):
             raise ValueError(f"Invalid review reason for {name}")
-    groups = {scan.filename: {"sample": scan.sample, "replicate": scan.replicate,
+    groups = {scan.filename: {"sample": scan.sample,
+                             "replicate": scan.replicate if scan.replicate > 0 else None,
                              "well": scan.well}
               for scans in batch.groups.values() for scan in scans}
     statuses = dict(zip(tables["Sample QC"].get("Sample ID", []),
@@ -305,9 +449,15 @@ def review_selection(batch, tables, decisions, *, freeze=False,
         if not retained:
             raise ValueError("No retained spectra.")
         settings = dict(zip(tables["Settings"]["Field"], tables["Settings"]["Value"]))
-        if settings.get("Review strategy") == "Routine QC":
+        routine = settings.get("Review strategy") == "Routine QC"
+        routine_quick = (routine and settings.get("Active comparison method") == "USDA-style"
+                         and settings.get("USDA algorithm") == QUICK_COMPARE_VERSION)
+        if routine:
             for sample, count in counts.items():
-                if count and (count != batch.expected or statuses.get(sample) != "Pass"):
+                # Unknown plans still require every observed scan for Routine QC.
+                target = batch.expected_for(sample)
+                whole = target if target is not None else len(batch.groups[sample])
+                if count and (count != whole or statuses.get(sample) != "Pass"):
                     raise ValueError(
                         f"Routine QC requires whole passing samples: {sample}. "
                         "Use spectral screening to approve a subset."
@@ -316,9 +466,16 @@ def review_selection(batch, tables, decisions, *, freeze=False,
             if not count:
                 continue
             keep = [name for name in retained if groups[name]["sample"] == sample]
-            ids = [groups[name]["replicate"] for name in keep]
-            if any(rep < 1 or rep > batch.expected for rep in ids) or len(set(ids)) != len(ids):
+            target = batch.expected_for(sample)
+            included = set(keep)
+            scans = [s for s in batch.groups[sample] if s.filename in included]
+            issues = group_issues(scans, target)
+            if any(values for issue, values in issues.items() if issue != "missing"):
                 raise ValueError(f"Resolve missing, extra or duplicate replicate IDs: {sample}")
+            if routine_quick:
+                # The whole group passed its reference comparisons and any active gates.
+                # Diagnostic all-pair alignments have an independent coverage policy.
+                continue
             if sample not in batch.aligned:
                 raise ValueError(f"Retained spectra lack valid alignment: {sample}")
             if any(m is None for a, b, m, _ in batch.pair_data[sample][0]
@@ -346,12 +503,19 @@ def build_manifest(batch, criteria, tables, decisions, *, freeze=False,
         "schema": SCHEMA, "software_version": __version__,
         "created_utc": datetime.now(timezone.utc).isoformat(),
         "input": input_settings(batch), "criteria": criteria_dict(criteria),
+        "score_rules": {
+            "USDA algorithm": criteria.usda_algorithm,
+            "USDA reference": criteria.reference_mode,
+            "USDA comparison": ">=" if criteria.usda_algorithm == QUICK_COMPARE_VERSION else ">",
+            "All-pairwise Pearson comparison": ">",
+            "Score unit": "percent", "Decision precision": "unrounded",
+        },
         "files": fingerprints(batch), "groups": groups, "decisions": decisions,
         "automatic_results": {
             name: json.loads(tables[name].to_json(orient="records", double_precision=15))
             for name in ("Sample QC", "Pairwise QC", "Regional QC", "File QC", "Rescan List",
                          "Agreed Spectra", "Review decisions", "Method Comparison",
-                         "Threshold Sensitivity", "Sample Rescan List")
+                         "Threshold Sensitivity", "Sample Rescan List", "USDA Scan Scores")
         },
         "selection": selection,
     }
@@ -368,7 +532,7 @@ def save_manifest(path, payload):
 
 def read_manifest(path):
     payload = json.loads(Path(path).expanduser().read_text(encoding="utf-8"))
-    if not isinstance(payload, dict) or payload.get("schema") != SCHEMA:
+    if not isinstance(payload, dict) or payload.get("schema") not in SUPPORTED_SCHEMAS:
         raise ValueError("Unsupported QC manifest schema.")
     if payload.get("manifest_id") != manifest_id(payload):
         raise ValueError("QC manifest content does not match its fingerprint.")
@@ -376,11 +540,12 @@ def read_manifest(path):
 
 
 def validate_manifest(payload, directory, *, frozen=False):
-    if payload.get("schema") != SCHEMA or payload.get("manifest_id") != manifest_id(payload):
+    if (payload.get("schema") not in SUPPORTED_SCHEMAS
+            or payload.get("manifest_id") != manifest_id(payload)):
         raise ValueError("Invalid QC manifest identity.")
     directory = str(Path(directory).expanduser().resolve())
     if directory != payload["input"]["directory"]:
-        raise ValueError("QC manifest belongs to a different OPUS folder.")
+        raise ValueError("QC manifest belongs to a different spectra folder.")
     if frozen and not payload["selection"]["frozen"]:
         raise ValueError("QC selection is not frozen and approved.")
     expected = {item["filename"]: item for item in payload["files"]}
@@ -390,15 +555,16 @@ def validate_manifest(payload, directory, *, frozen=False):
         if (not retained or retained & excluded or retained | excluded != set(expected)
                 or selection["pending"] or not retained <= set(payload["groups"])):
             raise ValueError("QC selection is incomplete or inconsistent.")
-    inventory = _inventory(directory)
+    inventory = _inventory(directory, payload["input"].get("laboratory"))
     if set(expected) != {name for name, _, _ in inventory}:
-        raise ValueError("OPUS folder membership changed; QC review is stale.")
+        raise ValueError("Spectra folder membership changed; QC review is stale.")
+    hashes = source_hashes(directory, expected, digest_file)
     for name, size, _mtime in inventory:
         row = expected[name]
-        if size != row["size"] or digest_file(Path(directory) / name) != row["sha256"]:
-            raise ValueError(f"OPUS file content changed: {name}")
-    if _inventory(directory) != inventory:
-        raise ValueError("OPUS files changed during validation.")
+        if size != row["size"] or hashes[name] != row["sha256"]:
+            raise ValueError(f"Source file content changed: {name}")
+    if _inventory(directory, payload["input"].get("laboratory")) != inventory:
+        raise ValueError("Spectra files changed during validation.")
     return payload
 
 

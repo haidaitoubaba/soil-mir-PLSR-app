@@ -88,7 +88,7 @@ def test_reference_range_filters_before_spectra_loading(
 
     monkeypatch.setattr(
         calibration,
-        "load_opus_spectra_cached",
+        "load_spectra_cached",
         capture_cache,
     )
 
@@ -134,7 +134,7 @@ def test_invalid_reference_range_is_rejected(
 
     monkeypatch.setattr(
         calibration,
-        "load_opus_spectra_cached",
+        "load_spectra_cached",
         _fake_cache,
     )
 
@@ -183,7 +183,7 @@ def test_loader_uses_shared_spectral_coverage(
 
     monkeypatch.setattr(
         calibration,
-        "load_opus_spectra_cached",
+        "load_spectra_cached",
         varied_cache,
     )
 
@@ -245,7 +245,7 @@ def test_loader_keeps_rows_when_group_is_missing(
 
     monkeypatch.setattr(
         calibration,
-        "load_opus_spectra_cached",
+        "load_spectra_cached",
         _fake_cache,
     )
 
@@ -315,7 +315,7 @@ def test_partial_group_data_does_not_drop_samples(
 
     monkeypatch.setattr(
         calibration,
-        "load_opus_spectra_cached",
+        "load_spectra_cached",
         _fake_cache,
     )
 

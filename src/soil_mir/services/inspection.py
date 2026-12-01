@@ -3,7 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from soil_mir.config import ColumnConfig
-from soil_mir.io.opus import inspect_opus_directory
+from soil_mir.io.spectra import inspect_spectra_directory
 from soil_mir.io.reference import (
     discover_property_sheets,
     load_property_metadata,
@@ -19,7 +19,7 @@ def inspect_project_inputs(
     selected_sheets: list[str] | None = None,
 ) -> dict[str, object]:
     columns = ColumnConfig()
-    spectra = inspect_opus_directory(spectra_dir)
+    spectra = inspect_spectra_directory(spectra_dir)
     properties = discover_property_sheets(reference_excel, columns)
     metadata = load_property_metadata(reference_excel)
     sheets = selected_sheets or properties

@@ -6,7 +6,8 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 
-from soil_mir.io.opus import OPUS_LEGACY, OPUS_NATIVE, list_opus_files
+from soil_mir.io.opus import OPUS_LEGACY, OPUS_NATIVE
+from soil_mir.io.scan_sources import scan_inventory
 from soil_mir.ui_state import request_section, section_navigation
 from soil_mir.preprocessing import LEGACY_PREPROCESSING_NAMES
 from soil_mir.reporting import (
@@ -564,12 +565,9 @@ if "monte_carlo" in methods:
 
 try:
     source_dir = Path(st.session_state["soil_mir_spectra_dir"]).expanduser()
-    source_files = []
-    for path in list_opus_files(source_dir):
-        stat = path.stat()
-        source_files.append((path.name, stat.st_size, stat.st_mtime_ns))
+    source_files = scan_inventory(source_dir)
     reference = Path(st.session_state["soil_mir_reference_excel"]).expanduser().stat()
-except OSError as exc:
+except (OSError, ValueError) as exc:
     st.error(f"Data source unavailable: {exc}")
     st.stop()
 

@@ -28,7 +28,7 @@ class NewSession {
       event.preventDefault();
       if (!this.pending) {
         this.invalidatePreview();
-        this.send("new-inspect", "Checking workbook and OPUS filenames…", this.paths());
+        this.send("new-inspect", "Checking workbook and scan IDs…", this.paths());
       }
     };
     for (const field of this.fields) {

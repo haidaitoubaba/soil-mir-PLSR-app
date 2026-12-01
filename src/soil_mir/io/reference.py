@@ -7,6 +7,7 @@ import numpy as np
 import pandas as pd
 
 from soil_mir.config import ColumnConfig
+from soil_mir.io.scan_sources import match_scan_keys
 
 
 VALID_TRANSFORMS = {"none", "sqrt", "log", "log10", "cbrt", "boxcox", "yeojohnson"}
@@ -132,7 +133,8 @@ def read_property_sheet(
     columns: ColumnConfig | None = None,
 ) -> pd.DataFrame:
     columns = columns or ColumnConfig()
-    frame = pd.read_excel(workbook_path, sheet_name=sheet)
+    frame = pd.read_excel(workbook_path, sheet_name=sheet,
+                          dtype={columns.sample_id: object, columns.reference_file: object})
     validate_reference_frame(frame, columns)
     return frame
 
@@ -193,8 +195,9 @@ def match_reference_files(
     columns = columns or ColumnConfig()
     requested = frame[columns.reference_file].dropna().astype(str)
     unique_requested = set(requested)
-    missing = sorted(unique_requested - available_filenames)
-    matched = unique_requested & available_filenames
+    keys = match_scan_keys(unique_requested, available_filenames)
+    missing = sorted(name for name, key in keys.items() if key not in available_filenames)
+    matched = {key for key in keys.values() if key in available_filenames}
     return {
         "reference_rows": len(frame),
         "referenced_files": len(unique_requested),

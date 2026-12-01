@@ -52,6 +52,8 @@ def build_bundle(output_dir: Path, label: str, commit: str) -> Path:
     output_dir.mkdir(parents=True, exist_ok=True)
 
     release_kind = "release" if is_final_release else "release candidate"
+    if label.endswith("-test"):
+        release_kind = "local test build"
     release_readme = f"""Soil MIR PLSR v{version} - macOS {release_kind}
 
 This {release_kind} is the local-first Python distribution, not a signed standalone .app.

@@ -6,7 +6,8 @@ import pandas as pd
 import streamlit as st
 
 from soil_mir.config import ColumnConfig
-from soil_mir.io.opus import inspect_opus_directory, list_opus_files
+from soil_mir.io.scan_sources import scan_inventory
+from soil_mir.io.spectra import inspect_spectra_directory
 from soil_mir.ui_qc_source import record_data_inspection
 from soil_mir.ui_state import remember_widget, request_section, reset_remembered, section_navigation
 from soil_mir.io.reference import (
@@ -36,10 +37,7 @@ def source_identity(spectra, reference, output):
     spectra = Path(spectra).expanduser().resolve()
     reference = Path(reference).expanduser().resolve()
     stat = reference.stat()
-    files = []
-    for path in list_opus_files(spectra):
-        info = path.stat()
-        files.append((path.name, info.st_size, info.st_mtime_ns))
+    files = scan_inventory(spectra)
     return (str(spectra), str(reference), str(Path(output).expanduser().resolve()),
             stat.st_size, stat.st_mtime_ns, tuple(files))
 
@@ -105,51 +103,45 @@ if section == "Input Data":
         "buttons open the native system picker; paths can also be typed or pasted."
     )
 
-    spectra_path_col, spectra_choose_col = st.columns(
-        [5, 1]
-    )
-    with spectra_choose_col:
-        if st.button(
-            "Browse…",
-            key="browse_spectra",
-            use_container_width=True,
-        ):
-            try:
-                selected = choose_local_path(
-                    "directory",
-                    prompt="Choose OPUS spectra folder",
-                )
-            except Exception as exc:
-                st.error(str(exc))
-            else:
-                if selected is not None:
-                    reset_remembered("soil_mir_spectra_input", str(selected))
+    spectra_path_col, spectra_choose_col = st.columns([5, 1], vertical_alignment="bottom")
+    if spectra_choose_col.button(
+        "Browse…",
+        key="browse_spectra",
+        use_container_width=True,
+    ):
+        try:
+            selected = choose_local_path(
+                "directory",
+                prompt="Choose OPUS or CSV spectra folder",
+            )
+        except Exception as exc:
+            st.error(str(exc))
+        else:
+            if selected is not None:
+                reset_remembered("soil_mir_spectra_input", str(selected))
     with spectra_path_col:
         spectra_text = remember_widget(
-            st, "text_input", "OPUS spectra directory",
+            st, "text_input", "Spectra source folder (OPUS / CSV)",
             key="soil_mir_spectra_input",
             placeholder="/path/to/data/spectra/Complete",
         )
 
-    reference_path_col, reference_choose_col = st.columns(
-        [5, 1]
-    )
-    with reference_choose_col:
-        if st.button(
-            "Browse…",
-            key="browse_reference",
-            use_container_width=True,
-        ):
-            try:
-                selected = choose_local_path(
-                    "file",
-                    prompt="Choose reference Excel workbook",
-                )
-            except Exception as exc:
-                st.error(str(exc))
-            else:
-                if selected is not None:
-                    reset_remembered("soil_mir_reference_input", str(selected))
+    reference_path_col, reference_choose_col = st.columns([5, 1], vertical_alignment="bottom")
+    if reference_choose_col.button(
+        "Browse…",
+        key="browse_reference",
+        use_container_width=True,
+    ):
+        try:
+            selected = choose_local_path(
+                "file",
+                prompt="Choose reference Excel workbook",
+            )
+        except Exception as exc:
+            st.error(str(exc))
+        else:
+            if selected is not None:
+                reset_remembered("soil_mir_reference_input", str(selected))
     with reference_path_col:
         reference_text = remember_widget(
             st, "text_input", "Reference workbook",
@@ -157,25 +149,22 @@ if section == "Input Data":
             placeholder="/path/to/reference_value.xlsx",
         )
 
-    output_path_col, output_choose_col = st.columns(
-        [5, 1]
-    )
-    with output_choose_col:
-        if st.button(
-            "Browse…",
-            key="browse_output",
-            use_container_width=True,
-        ):
-            try:
-                selected = choose_local_path(
-                    "directory",
-                    prompt="Choose results folder",
-                )
-            except Exception as exc:
-                st.error(str(exc))
-            else:
-                if selected is not None:
-                    reset_remembered("soil_mir_output_input", str(selected))
+    output_path_col, output_choose_col = st.columns([5, 1], vertical_alignment="bottom")
+    if output_choose_col.button(
+        "Browse…",
+        key="browse_output",
+        use_container_width=True,
+    ):
+        try:
+            selected = choose_local_path(
+                "directory",
+                prompt="Choose results folder",
+            )
+        except Exception as exc:
+            st.error(str(exc))
+        else:
+            if selected is not None:
+                reset_remembered("soil_mir_output_input", str(selected))
     with output_path_col:
         output_text = remember_widget(
             st, "text_input", "Results directory",
@@ -220,7 +209,7 @@ if section == "Input Data":
         try:
             if from_cleanup:
                 transfer.verify_workbook()
-            spectra = inspect_opus_directory(
+            spectra = inspect_spectra_directory(
                 spectra_path
             )
             properties = discover_property_sheets(
@@ -376,7 +365,7 @@ if (
 ):
     a, b, c = st.columns(3)
     a.metric(
-        "OPUS files",
+        "Spectra",
         f"{spectra_summary['file_count']:,}",
     )
     b.metric(
@@ -573,10 +562,10 @@ if (
     elif section == "Data Acceptance" and selected:
         st.subheader("Full local data acceptance")
         st.caption(
-            "This check actually parses every referenced OPUS file "
+            "This check actually parses every referenced spectrum "
             "for the selected properties, verifies the retained spectral "
             "grid, and writes a reusable acceptance report. "
-            "The first run builds the local OPUS cache; later properties "
+            "The first run builds the local spectra cache; later properties "
             "and runs reuse unchanged spectra."
         )
         acceptance_key = (identity, tuple(selected))
@@ -586,7 +575,7 @@ if (
         ):
             try:
                 with st.status(
-                    "Checking real OPUS data",
+                    "Checking measured spectra",
                     expanded=True,
                 ) as acceptance_status:
                     acceptance = run_data_acceptance(
@@ -618,7 +607,7 @@ if (
         if saved and saved[0] == acceptance_key:
             acceptance = saved[1]
             st.success(
-                "All selected reference rows and OPUS files "
+                "All selected reference rows and spectra "
                 "passed the full local data check."
             )
             st.dataframe(
@@ -628,7 +617,7 @@ if (
             )
             st.caption(
                 "Raw coverage shows the full range present across the "
-                "loaded OPUS axes. Shared coverage is the no-extrapolation "
+                "measured spectral axes. Shared coverage is the no-extrapolation "
                 "intersection used for alignment. Final coverage is the "
                 "configured modelling range after optional CO₂ exclusion."
             )

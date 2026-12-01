@@ -1,11 +1,10 @@
-# Windows v0.2.3 Release Candidate Checklist
+# Windows Release Candidate Checklist
 
-This checklist validates the Windows distribution for the cross-platform v0.2.3 release. Scientific
-behavior must remain identical to the regression-tested core.
+Run these checks on the Windows package for the candidate being evaluated.
 
 ## Automated release gate
 
-- [ ] `pyproject.toml` and `src/soil_mir/__init__.py` both report `0.2.3`.
+- [ ] The versions in `pyproject.toml` and `src/soil_mir/__init__.py` match the release version.
 - [ ] GitLab `ci_config_check` passes for macOS and Windows release inputs.
 - [ ] New metrics RPD, MAE and CCC are available in Results and Predict.
 - [ ] All 11 preprocessing candidates appear in Configuration; the four original

@@ -8,7 +8,8 @@ import numpy as np
 import pandas as pd
 
 from soil_mir.config import ColumnConfig
-from soil_mir.io.cache import load_opus_spectra_cached
+from soil_mir.io.spectra import load_spectra_cached
+from soil_mir.io.scan_sources import reference_keys
 from soil_mir.io.opus import OPUS_NATIVE, align_spectral_library
 from soil_mir.io.reference import (
     load_property_metadata,
@@ -165,6 +166,10 @@ def load_calibration_dataset(
             f"{property_sheet} has no complete reference rows."
         )
 
+    filenames = frame[columns.reference_file].astype(str)
+    resolved = reference_keys(spectra_dir, filenames)
+    frame[columns.reference_file] = filenames.map(resolved)
+
     excluded_qc_rows = 0
     if qc_manifest is not None:
         if opus_axis_mode != OPUS_NATIVE:
@@ -224,7 +229,7 @@ def load_calibration_dataset(
         check_retained_counts(frame, columns, qc_manifest)
 
     filenames = frame[columns.reference_file].astype(str).tolist()
-    spectra_by_name, cache_stats = load_opus_spectra_cached(
+    spectra_by_name, cache_stats = load_spectra_cached(
         spectra_dir,
         filenames,
         cache_root=cache_root,

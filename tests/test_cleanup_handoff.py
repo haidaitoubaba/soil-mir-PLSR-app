@@ -39,7 +39,7 @@ def test_cleanup_handoff_is_current_and_exclusions_are_property_specific(tmp_pat
     )
 
     scan.write_bytes(b"changed")
-    with pytest.raises(ValueError, match="OPUS file changed"):
+    with pytest.raises(ValueError, match="Spectrum source file changed"):
         build_handoff(review, str(spectra))
     review.state.pop("spectra_sha256")  # A historical version 1 session may lack hashes.
     assert build_handoff(review, str(spectra)) == handoff

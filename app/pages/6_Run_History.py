@@ -40,7 +40,7 @@ prefs = load_path_preferences()
 root_default = st.session_state.get("rc6_history_root") or st.session_state.get(
     "soil_mir_output_dir", prefs.get("output_dir", "")
 )
-path_col, browse_col = st.columns([5, 1])
+path_col, browse_col = st.columns([5, 1], vertical_alignment="bottom")
 if browse_col.button("Browse", key="history_root_browse"):
     try:
         chosen = choose_local_path("directory", prompt="Choose Results directory")

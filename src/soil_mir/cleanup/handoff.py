@@ -8,7 +8,8 @@ import json
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from soil_mir.io.opus import list_opus_files
+from soil_mir.io.scan_sources import match_scan_keys, source_hashes
+from soil_mir.io.spectra import list_spectrum_names
 
 if TYPE_CHECKING:
     from .desktop_session import DesktopReview
@@ -48,9 +49,9 @@ def build_handoff(review: DesktopReview, spectra: str) -> CleanupHandoff:
     if export is None or review.export_revision != review.revision:
         raise ValueError("Export the current Cleanup review first.")
     if not spectra.strip():
-        raise ValueError("Enter the original OPUS spectra directory.")
+        raise ValueError("Enter the original spectra directory.")
     folder = Path(spectra).expanduser().resolve(strict=True)
-    files = {path.name: path for path in list_opus_files(folder)}
+    files = set(list_spectrum_names(folder))
     hashes = review.state.get("spectra_sha256", {})
     required = set()
     properties = []
@@ -58,11 +59,14 @@ def build_handoff(review: DesktopReview, spectra: str) -> CleanupHandoff:
         kept = [row for row in prop["frame"] if row["File Name"] not in prop["decisions"]]
         required.update(row["File Name"] for row in kept)
         properties.append(PropertyRetention(name, len({row["Sample"] for row in kept}), len(kept)))
-    if missing := sorted(required - files.keys()):
-        raise ValueError(f"{len(missing)} retained OPUS file(s) missing: {', '.join(missing[:5])}.")
-    for name in sorted(required & hashes.keys()):
-        if file_sha256(files[name]) != hashes[name]:
-            raise ValueError(f"OPUS file changed since Cleanup session creation: {name}.")
+    keys = match_scan_keys(required, files)
+    if missing := sorted(name for name, key in keys.items() if key not in files):
+        raise ValueError(f"Missing {len(missing)} retained scans: {', '.join(missing[:5])}.")
+    keep = required & hashes.keys()
+    measured = source_hashes(folder, [keys[name] for name in keep], file_sha256)
+    for name in sorted(keep):
+        if measured[keys[name]] != hashes[name]:
+            raise ValueError(f"Spectrum source file changed since Cleanup: {name}.")
 
     workbook = export / "reference_cleaned.xlsx"
     provenance = json.loads(workbook.with_suffix(".cleanup.json").read_text(encoding="utf-8"))
