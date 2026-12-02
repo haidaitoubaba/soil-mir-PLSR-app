@@ -68,6 +68,28 @@ def test_mac_release_bundle_preserves_launcher_permission_after_extract(tmp_path
         assert stat.S_IMODE(launcher.stat().st_mode) == 0o755
 
 
+def test_mac_release_from_a_crlf_checkout_has_a_runnable_shebang(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(ROOT / "scripts"))
+    import build_mac_release
+
+    read_bytes = Path.read_bytes
+    launcher = ROOT / "run_app.command"
+
+    def checkout_bytes(path):
+        data = read_bytes(path)
+        if path == launcher:
+            return data.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
+        return data
+
+    monkeypatch.setattr(Path, "read_bytes", checkout_bytes)
+    archive = build_mac_release.build_bundle(tmp_path, "line-endings-test", "deadbeef")
+    with tarfile.open(archive) as handle:
+        member = next(m for m in handle if m.name.endswith("/run_app.command"))
+        assert member.mode == 0o755
+        content = handle.extractfile(member).read()
+        assert content.startswith(b"#!/bin/bash\n") and b"\r" not in content
+
+
 def test_final_release_tag_uses_clean_artifact_name(tmp_path: Path) -> None:
     output_dir = tmp_path / "dist"
     completed = subprocess.run(

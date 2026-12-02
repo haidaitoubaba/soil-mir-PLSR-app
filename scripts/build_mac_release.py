@@ -94,10 +94,13 @@ For release validation, see RELEASE_CHECKLIST.md.
                 for path in files:
                     relative = path.relative_to(ROOT).as_posix()
                     mode = 0o755 if relative == "run_app.command" else 0o644
+                    content = path.read_bytes()
+                    if relative == "run_app.command":
+                        content = content.replace(b"\r\n", b"\n")
                     add_bytes(
                         handle,
                         f"{bundle_root}/{relative}",
-                        path.read_bytes(),
+                        content,
                         mode,
                         timestamp,
                     )
@@ -150,6 +153,10 @@ def verify_bundle(archive: Path, bundle_root: str) -> None:
             raise RuntimeError("Release bundle contains .gitlab-ci.yml")
 
         launcher = members[f"{bundle_root}/run_app.command"]
+        stream = handle.extractfile(launcher)
+        script = stream.read() if stream is not None else b""
+        if not script.startswith(b"#!/bin/bash\n") or b"\r" in script:
+            raise RuntimeError("run_app.command requires a Bash shebang and Unix line endings.")
         if launcher.mode != 0o755:
             raise RuntimeError(
                 "run_app.command must be executable in the tarball; "
