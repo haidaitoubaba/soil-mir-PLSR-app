@@ -1,7 +1,12 @@
 from __future__ import annotations
 
+import hashlib
+import json
 from pathlib import Path
 
+import numpy as np
+
+from soil_mir.general_a_settings import ALGORITHM_VERSION
 from soil_mir.io.opus import OPUS_NATIVE
 
 from soil_mir.methods import (
@@ -14,10 +19,12 @@ from soil_mir.reporting import (
     export_validation_result,
     finalize_run_manifest,
     initialize_run_manifest,
+    property_folders,
     read_run_manifest,
     record_run_failure,
     record_run_result,
     resume_run_manifest,
+    safe_name,
     write_json,
 )
 from soil_mir.services.calibration import (
@@ -39,6 +46,27 @@ def _cancelled(
         cancel_event is not None
         and cancel_event.is_set()
     )
+
+
+def _input_fingerprints(datasets):
+    fingerprints = {}
+    for prop, dataset in datasets.items():
+        digest = hashlib.sha256()
+        for key in ("transform", "units", "exclude_co2", "opus_axis_mode", "qc_manifest_id",
+                    "scan_names", "sample_ids", "group_labels", "ks_axis_mode"):
+            value = getattr(dataset, key, None)
+            if isinstance(value, np.ndarray):
+                value = value.tolist()
+            digest.update(json.dumps([key, value], ensure_ascii=False).encode("utf-8"))
+        arrays = [getattr(dataset, k, ()) for k in ("X", "wavenumbers", "y")]
+        for spectrum, axis in getattr(dataset, "raw_spectra", ()):
+            arrays.extend((spectrum, axis))
+        for value in arrays:
+            array = np.ascontiguousarray(value, dtype="<f8")
+            digest.update(str(array.shape).encode("ascii"))
+            digest.update(memoryview(array).cast("B"))
+        fingerprints[prop] = digest.hexdigest()
+    return fingerprints
 
 
 def _emit(
@@ -82,10 +110,26 @@ def execute_validation_run(
     """
     run_dir = None
     try:
-        if resume_run_dir and (Path(resume_run_dir) / "Run_Config.json").is_file():
-            saved_qc = load_run_config(resume_run_dir).get("qc_manifest")
-            if saved_qc != qc_manifest:
+        input_fingerprints = _input_fingerprints(datasets)
+        folders = property_folders(properties)
+        run_identity = {
+            "algorithm_version": ALGORITHM_VERSION, "input_fingerprints": input_fingerprints,
+            "properties": properties, "methods": methods, "analysis_settings": settings,
+            "reference_ranges": reference_ranges,
+            "fallback_exclude_co2": bool(fallback_exclude_co2),
+        }
+        fold_fingerprint = hashlib.sha256(
+            json.dumps(run_identity, sort_keys=True, ensure_ascii=False).encode("utf-8")
+        ).hexdigest()
+        if resume_run_dir:
+            saved = load_run_config(resume_run_dir)
+            if saved.get("qc_manifest") != qc_manifest:
                 raise ValueError("Resume must reuse the original QC selection.")
+            changed = [k for k, value in run_identity.items()
+                       if saved.get(k) != json.loads(json.dumps(value))]
+            if changed:
+                raise ValueError("Start a new General A run. Checkpoint differs in: "
+                                 + ", ".join(changed))
         if qc_manifest is not None:
             validate_manifest(qc_manifest, spectra_dir, frozen=True)
             if any(getattr(d, "qc_manifest_id", "") != qc_manifest["manifest_id"]
@@ -118,6 +162,7 @@ def execute_validation_run(
             write_json(
                 run_dir / "Run_Config.json",
                 {
+                    **run_identity,
                     "properties": properties,
                     "methods": methods,
                     "spectra_dir": spectra_dir,
@@ -128,6 +173,8 @@ def execute_validation_run(
                     "opus_axis_mode": getattr(
                         next(iter(datasets.values()), None), "opus_axis_mode", OPUS_NATIVE
                     ),
+                    "ks_axis_mode": getattr(next(iter(datasets.values()), None),
+                                            "ks_axis_mode", None),
                     "analysis_settings": (
                         settings
                     ),
@@ -253,6 +300,11 @@ def execute_validation_run(
                     result = run_validation_analysis(
                         dataset,
                         method=method,
+                        fold_archive_dir=(run_dir / folders[property_sheet] / safe_name(method)
+                                          / "General_A_Splits"),
+                        fold_fingerprint=hashlib.sha256(json.dumps(
+                            [fold_fingerprint, property_sheet, method], ensure_ascii=False
+                        ).encode("utf-8")).hexdigest(),
                         **settings,
                         progress_callback=(
                             method_progress
@@ -267,6 +319,7 @@ def execute_validation_run(
                         raise RunCancelled(
                             "Validation cancelled by user."
                         )
+                    result["property_folder"] = folders[property_sheet]
                     result["artifacts"] = (
                         export_validation_result(
                             result,

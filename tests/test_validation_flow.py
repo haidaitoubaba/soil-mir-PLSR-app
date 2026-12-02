@@ -65,7 +65,7 @@ def _config(axis, method="kfold"):
         "exclude_co2": False,
         "co2_exclude_min": 2300.0,
         "co2_exclude_max": 2400.0,
-        "sg_window": 7,
+        "sg_window": 9,
         "sg_polyorder": 2,
         "max_rank": 2,
         "region_search_n_windows": 2,
@@ -111,6 +111,112 @@ def test_outer_kfold_has_no_sample_leakage():
             set(keys[train])
             & set(keys[test])
         )
+
+
+def test_held_out_references_and_completed_fold_checkpoint(tmp_path, monkeypatch):
+    import pandas as pd
+    import soil_mir.validation as validation
+
+    X, y, keys, labels, axis = _dataset(groups=4)
+    cfg = dict(_config(axis), preprocessing_methods=["Raw Spectra"], max_rank=2,
+               _scan_names=tuple(f"scan-{i}" for i in range(len(y))))
+    train, test = outer_splits(X, keys, labels, cfg)[0][0]
+    changed = y.copy()
+    changed[test] += np.linspace(1, 10, len(test))
+    first = validation.run_outer_fold(1, (train, test), X, y, keys, labels, axis, cfg)
+    archived = dict(cfg, _fold_archive_dir=tmp_path, _fold_fingerprint="holdout-references")
+    second = validation.run_outer_fold(1, (train, test), X, changed, keys, labels, axis, archived)
+    pd.testing.assert_frame_equal(first["search"], second["search"])
+    np.testing.assert_array_equal(first["predictions"].Predicted, second["predictions"].Predicted)
+    assert not np.array_equal(first["predictions"].Measured, second["predictions"].Measured)
+    saved = pd.read_csv(tmp_path / "Split_0001" / "Validation_Spectra.csv")
+    assert len(saved) == len(test)
+
+    def unexpected_fit(*args, **kwargs):
+        pytest.fail("A completed, identical split should load its checkpoint.")
+    monkeypatch.setattr(validation, "fit_calibration_model", unexpected_fit)
+    resumed = validation.run_outer_fold(1, (train, test), X, changed, keys, labels, axis, archived)
+    np.testing.assert_allclose(resumed["predictions"].Predicted, second["predictions"].Predicted,
+                               rtol=0, atol=1e-14)
+    with pytest.raises(ValueError, match="saved inputs differ"):
+        validation.run_outer_fold(1, (train, test), X, changed, keys, labels, axis,
+                                  dict(archived, _fold_fingerprint="different-inputs"))
+
+    with pytest.raises(ValueError, match="saved inputs differ"):
+        validation.run_outer_fold(1, (test, train), X, y, keys, labels, axis, archived)
+
+
+def test_outer_inverse_domain_failure_names_the_scan(monkeypatch):
+    from soil_mir import quant2_training
+    from soil_mir.validation import run_outer_fold
+
+    X, y, keys, labels, axis = _dataset(groups=4)
+    cfg = dict(_config(axis), preprocessing_methods=["Raw Spectra"], transform="boxcox",
+               _scan_names=tuple(f"scan-{i}" for i in range(len(y))))
+    train, test = outer_splits(X, keys, labels, cfg)[0][0]
+    # Keep one finite replicate of the same held-out soil.
+    monkeypatch.setattr(quant2_training, "predict_method_scale",
+                        lambda model, rows: np.r_[np.nan, np.zeros(len(rows) - 1)])
+    with pytest.raises(ValueError, match=f"Outer split 1.*scan-{test[0]}"):
+        run_outer_fold(1, (train, test), X, y, keys, labels, axis, cfg)
+
+
+def test_distinct_properties_with_the_same_filename_slug(tmp_path):
+    from dataclasses import replace
+    from pathlib import Path
+
+    from soil_mir.reporting import read_run_manifest
+    from soil_mir.services.history import load_saved_run
+    from soil_mir.services.run_execution import execute_validation_run
+
+    X, y, keys, labels, axis = _dataset(groups=4)
+    a, b = "酸碱度", "总碳"
+    data = CalibrationDataset(X, y, keys, labels, axis, a, "", "none", False, len(y), 8)
+    settings = dict(wn_min=600, wn_max=4000, sg_window=9, sg_polyorder=2, max_rank=1,
+                    preprocessing_methods=["Raw Spectra"], random_seed=42, internal_cv_folds=2,
+                    outer_cv_folds=2, n_repeats=2, validation_fraction=.25,
+                    ks_representation="raw", ks_pca_variance=.99)
+    result = execute_validation_run(
+        datasets={a: data, b: replace(data, y=y+17, property_name=b)}, properties=[a, b],
+        methods=["kfold"], settings=settings, spectra_dir=str(tmp_path),
+        reference_excel="inputs.xlsx", output_dir=str(tmp_path), reference_ranges={},
+        fallback_exclude_co2=False,
+    )
+    assert result["status"] == "completed"
+    records = load_saved_run(read_run_manifest(result["run_dir"]))
+    first, second = records[a+"::kfold"], records[b+"::kfold"]
+    assert first["artifacts"]["directory"] != second["artifacts"]["directory"]
+    for item in (first, second):
+        assert (Path(item["artifacts"]["directory"])/"General_A_Splits"/"Split_0001").is_dir()
+    np.testing.assert_allclose(second["predictions"].Predicted-first["predictions"].Predicted, 17)
+
+
+def test_padded_opus_legacy_axis_survives_general_a_reload(tmp_path, monkeypatch):
+    import joblib
+    from soil_mir.io.opus import OPUS_LEGACY, OPUS_NATIVE, read_opus_spectrum
+    from soil_mir.modeling import fit_calibration_model
+    from soil_mir.quant2_training import predict_method_scale
+    from soil_mir.services.prediction import predict_opus_directory
+
+    X, y, keys, labels, axis = _dataset(groups=4)
+    cfg = dict(_config(axis), preprocessing_methods=["Raw Spectra"], opus_axis_mode=OPUS_LEGACY)
+    model, *_ = fit_calibration_model(X, y, keys, axis, cfg, labels)
+    assert model["opus_axis_mode"] == OPUS_LEGACY
+    path = tmp_path/"model.joblib"
+    joblib.dump(model, path)
+    external = tmp_path/"blind"
+    external.mkdir()
+    spectrum = external/"blind.0"
+    spectrum.touch()
+    monkeypatch.setattr("brukeropusreader.read_file", lambda *a, **kw: {
+        "AB": X[0], "AB Data Parameter": {
+            "FXV": axis[0], "LXV": axis[-1], "NPT": len(axis)-4, "CSF": .5}})
+    legacy_row = read_opus_spectrum(spectrum, opus_axis_mode=OPUS_LEGACY)
+    expected = predict_method_scale(model, [legacy_row])[0]
+    result = predict_opus_directory(path, external, cache_root=tmp_path/"cache")
+    assert result["file_predictions"]["Method-scale prediction"].iat[0] == pytest.approx(expected)
+    with pytest.raises(ValueError, match="was calibrated with"):
+        predict_opus_directory(path, external, opus_axis_mode=OPUS_NATIVE)
 
 
 def test_nested_kfold_validation_covers_every_sample():
@@ -505,7 +611,7 @@ def test_kennard_stone_end_to_end_has_single_fixed_holdout():
 
 
 
-def test_final_only_refit_changes_tolerance_without_outer_validation():
+def test_final_only_refit_saves_chosen_rank_without_outer_validation():
     X, y, keys, labels, axis = _dataset(
         groups=4
     )
@@ -528,10 +634,11 @@ def test_final_only_refit_changes_tolerance_without_outer_validation():
     refit = refit_final_model_only(
         dataset,
         method="monte_carlo",
-        max_rank=1,
+        max_rank=3,
+        saved_rank=2,
         region_search_n_windows=1,
         rmsecv_tolerance_pct=4.0,
-        sg_window=7,
+        sg_window=9,
         sg_polyorder=2,
         random_seed=42,
         internal_cv_folds=2,
@@ -546,15 +653,11 @@ def test_final_only_refit_changes_tolerance_without_outer_validation():
         inner_thread_limit=1,
     )
 
-    assert refit[
-        "refit_tolerance_pct"
-    ] == 4.0
-    assert refit[
-        "outer_validation_rerun"
-    ] is False
-    assert refit[
-        "config"
-    ]["rmsecv_tolerance_pct"] == 4.0
+    assert refit["refit_saved_rank"] == 2
+    assert refit["final_model"]["selected_rank"] == 2
+    assert refit["config"]["algorithm_version"] == "quant2-general-a-v1"
+    assert "rmsecv_tolerance_pct" not in refit["config"]
+    assert refit["outer_validation_rerun"] is False
     assert refit[
         "final_model"
     ]["artifact_role"] == "final_only_refit"

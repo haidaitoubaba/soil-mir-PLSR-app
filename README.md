@@ -68,7 +68,7 @@ open **Modeling Data** directly.
 2. **Configuration** — select properties and validation/model-search settings.
 3. **Run** — run an explicit preflight feasibility check first, review its Pass/Fail table, then start nested validation in a responsive background job. Live progress remains visible, the run can be safely cancelled at scientific checkpoints, and incomplete runs remain resumable without repeating completed property/method combinations.
 4. **Results** — review outer-validation metrics, predictions, model selection, and saved artifacts.
-5. **Predict** — choose a final model directly from Run History or browse to any compatible `.joblib`, then apply it to an external OPUS / CSV spectra directory in either prediction-only or external-validation mode. External validation uses the reference worksheet's exact `File Name` → `Sample` mapping, allows only the authoritative script's ≤0.25 cm⁻¹ endpoint tolerance by default, reports validation metrics, and exports a four-sheet Excel workbook.
+5. **Predict** — choose a final model directly from Run History or browse to any compatible `.joblib`, then apply it to an external OPUS / CSV spectra directory in either prediction-only or external-validation mode. External validation uses the reference worksheet's exact `File Name` → `Sample` mapping, reports validation metrics, and exports a four-sheet Excel workbook.
 6. **Run History** — reopen persistent summaries and saved artifacts from earlier runs.
 
 The full research dataset is intentionally **not** committed to Git. GitLab CI uses small
@@ -79,7 +79,7 @@ from the user's computer.
 
 The refactored engine is protected by regression tests against frozen functions from the legacy
 script. Covered behavior includes response transforms, derivative/SLS/SNV/MSC preprocessing,
-group-aware splitting, PLS rank paths, RMSECV tolerance selection, backward spectral-region
+group-aware splitting, PLS rank paths, PRESS rank selection, backward spectral-region
 optimization, final model fitting, external prediction, and nested validation.
 
 Validation metrics shown in Results are R², RMSE, RPIQ, Bias, RPD, MAE, and
@@ -96,13 +96,29 @@ Parsed OPUS spectra are cached locally using file size and modification-time sig
 files can therefore be reused across STC/STN analyses without bypassing any property-specific
 filtering, preprocessing, model selection, or validation.
 
-The PLSR preprocessing search supports 11 selectable methods: the four legacy
-first-derivative methods, Raw Spectra, SNV, MSC, SG Smoothing, Second Derivative,
-Second Derivative + SNV, and Second Derivative + MSC. Legacy profiles and
-saved runs continue to search the original four methods until other options
-are explicitly selected. Savitzky-Golay settings apply to smoothing and both
-derivative orders; SG operations are performed separately per contiguous
-spectral interval. Each MSC reference is fitted on calibration rows only.
+Every new model runs QUANT2 General A in the existing Run workflow. K-fold, Monte Carlo,
+LOSO, LOGO and Kennard–Stone determine the outer soil split. Each outer training set runs
+its own optimization, and the deployment model runs it again on the eligible calibration set.
+General A starts with ten intervals, compares each candidate at its PRESS-recommended rank,
+and stops deleting intervals when the validation error stops improving. The starting smoothing
+window is 17 points. The available settings are 5, 9, 13, 17, 21 and 25 points. The maximum
+rank defaults to 15 and accepts 1–50. Additional windows are compared inside each training set.
+The independent Kennard–Stone derivative representation
+defaults to the existing 11-point, quadratic settings. An old run can reuse its legacy
+array-length grid for KS sampling while the new calibration uses native declared points.
+
+First derivatives are computed on the full working grid. SNV operates on the joined channels.
+Straight-line subtraction and MSC use individual contiguous regions. The model records its grid,
+MSC reference, fitted coefficients, response transform, rank and calibration membership. Normal
+fixed-reference selection uses method-scale residuals per spectrum. Box–Cox and Yeo–Johnson
+automatic lambda estimation is an App extension. Each inner fold fits lambda on its training
+references, inverts each held-out scan and scores physical soils equally in original units.
+An already transformed reference column is used directly for native method comparisons.
+
+Results includes the candidate table, rank curves, calibration roster and saved versus
+recommended rank. Existing joblib models use their saved prediction path. A new model requires
+new spectra to cover its recorded grid. Modeling Data also accepts paired OPUS .q2/.q2v files
+and an optional historical .q2o for controlled replay.
 
 Outer validation splits can run in parallel using the legacy-compatible default of four shared-memory
 workers while numerical libraries inside each worker are limited to one thread. This avoids nested

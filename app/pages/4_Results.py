@@ -18,21 +18,18 @@ from soil_mir.plotting import (
     residual_distribution_figure,
     residual_figure,
 )
+from soil_mir.general_a_settings import ALGORITHM_VERSION, GENERAL_A_METHODS
 from soil_mir.regions import (
     build_tolerance_comparison,
 )
 from soil_mir.services.history import (
     load_run_config,
-    run_config_session_values,
 )
 from soil_mir.services.local_paths import (
     open_local_folder,
 )
-from soil_mir.services.profiles import (
-    profile_widget_updates,
-)
 from soil_mir.services.refit import (
-    refit_saved_run_tolerance,
+    refit_saved_run_rank,
 )
 
 st.title("Results")
@@ -334,401 +331,121 @@ elif section == "Model Selection":
             f"outer Group stratification used: **{outer_used}** · "
             f"inner CV Group stratification used: **{inner_used}**"
         )
-    tolerance_comparison = result.get(
-        "tolerance_comparison"
-    )
-    if tolerance_comparison is None:
-        configured_tolerance = float(
-            result.get(
-                "config",
-                {},
-            ).get(
-                "rmsecv_tolerance_pct",
-                0.0,
+    if result.get("config", {}).get("algorithm_version") == ALGORITHM_VERSION:
+        model = result.get("final_model") or {}
+        settings = result["final_settings"]
+        trials = model.get("general_a_trials", result.get("general_a_trials", pd.DataFrame()))
+        windows = model.get("window_comparison", result.get("window_comparison", pd.DataFrame()))
+        roster = model.get(
+            "inner_fold_assignments", result.get("inner_fold_assignments", pd.DataFrame())
+        )
+        metadata = model or result.get("model_metadata", {})
+        step = metadata.get("grid_step_cm1")
+        window = metadata.get("selected_sg_window")
+        if metadata.get("smoothing_applicable", True) and step and window and window > 1:
+            st.caption(
+                f"Final grid spacing {step:.4f} cm⁻¹ · {window} points span "
+                f"{(window - 1) * step:.3f} cm⁻¹ on the method grid."
             )
-        )
-        tolerance_comparison = build_tolerance_comparison(
-            result["final_search"],
-            configured_tolerance,
-        )
-        result[
-            "tolerance_comparison"
-        ] = tolerance_comparison
-
-    st.subheader(
-        "Tolerance comparison (0–10%)"
-    )
-    st.caption(
-        "Each row re-applies an integer RMSECV tolerance to the same "
-        "completed final calibration search. This compares final-model "
-        "selection sensitivity; it does not rerun outer validation."
-    )
-    st.dataframe(
-        tolerance_comparison,
-        use_container_width=True,
-        hide_index=True,
-    )
-
-    tolerance_options = [
-        int(value)
-        for value in tolerance_comparison[
-            "Tolerance (%)"
-        ].tolist()
-    ]
-    source_tolerance = float(
-        result.get(
-            "config",
-            {},
-        ).get(
-            "rmsecv_tolerance_pct",
-            0.0,
-        )
-    )
-    default_tolerance = (
-        int(source_tolerance)
-        if (
-            float(source_tolerance).is_integer()
-            and int(source_tolerance)
-            in tolerance_options
-        )
-        else tolerance_options[0]
-    )
-    result_key = f"{run_key}::{result['property']}::{result['method']}"
-    selected_tolerance = remember_widget(
-        st, "selectbox", "Tolerance to use", options=tolerance_options,
-        index=tolerance_options.index(
-            default_tolerance
-        ),
-        format_func=lambda value: (
-            f"{value}%"
-        ),
-        key=(
-            "tolerance_choice_"
-            f"{result_key}"
-        ),
-        help=(
-            "Choose one of the 0–10% sensitivity rows above. "
-            "This does not change the original saved validation run."
-        ),
-    )
-
-    use_col, refit_col = st.columns(2)
-    with use_col:
-        if st.button(
-            "Use this tolerance in Configuration",
-            key=(
-                "use_tolerance_"
-                f"{result_key}"
-            ),
-            use_container_width=True,
-            disabled=not bool(
-                last_run
-            ),
-        ):
-            try:
-                source_config = (
-                    load_run_config(
-                        last_run
-                    )
-                )
-                session_values = (
-                    run_config_session_values(
-                        source_config,
-                        run_dir=last_run,
-                    )
-                )
-                session_values[
-                    "soil_mir_tolerance"
-                ] = float(
-                    selected_tolerance
-                )
-                widget_values = (
-                    profile_widget_updates(
-                        session_values,
-                        session_values.get(
-                            "soil_mir_selected_properties",
-                            [],
-                        ),
-                    )
-                )
-                widget_values[
-                    "cfg_tolerance"
-                ] = float(
-                    selected_tolerance
-                )
-                st.session_state.update(
-                    session_values
-                )
-                st.session_state.update(
-                    widget_values
-                )
-                st.session_state.rc6_configuration_dirty = False
-                for key in (
-                    "soil_mir_preflight_table",
-                    "soil_mir_preflight_datasets",
-                    "soil_mir_preflight_passed",
-                    "soil_mir_preflight_signature",
-                ):
-                    st.session_state.pop(
-                        key,
-                        None,
-                    )
-            except Exception as exc:
-                st.error(
-                    "Could not load the source run configuration."
-                )
-                st.exception(exc)
-            else:
-                st.success(
-                    f"Configuration now uses {selected_tolerance}% tolerance "
-                    "with the source run's other settings. "
-                    "Preflight must be run again before a full validation rerun."
-                )
-
-    refit_state_key = (
-        "soil_mir_final_refit_"
-        f"{result_key}_"
-        f"{selected_tolerance}"
-    )
-    with refit_col:
-        if st.button(
-            "Refit final model only",
-            key=(
-                "refit_tolerance_"
-                f"{result_key}"
-            ),
-            type="primary",
-            use_container_width=True,
-            disabled=not bool(
-                last_run
-            ),
-            help=(
-                "Re-run only the final all-data calibration search/refit "
-                "at the selected tolerance. Outer validation is not rerun."
-            ),
-        ):
-            try:
-                with st.status(
-                    (
-                        f"Refitting {result['property']} / "
-                        f"{method_label} at "
-                        f"{selected_tolerance}%"
-                    ),
-                    expanded=True,
-                ) as refit_status:
-                    st.write(
-                        "Reloading the source run's calibration data and settings..."
-                    )
-                    refit = (
-                        refit_saved_run_tolerance(
-                            last_run,
-                            property_name=(
-                                result[
-                                    "property"
-                                ]
-                            ),
-                            method=result[
-                                "method"
-                            ],
-                            tolerance_pct=float(
-                                selected_tolerance
-                            ),
-                        )
-                    )
-                    refit_status.update(
-                        label=(
-                            "Final-only refit complete"
-                        ),
-                        state="complete",
-                        expanded=False,
-                    )
-                st.session_state[
-                    refit_state_key
-                ] = {
-                    "property": refit[
-                        "property"
-                    ],
-                    "method": refit[
-                        "method"
-                    ],
-                    "tolerance": refit[
-                        "refit_tolerance_pct"
-                    ],
-                    "source_tolerance": refit[
-                        "source_validation_tolerance_pct"
-                    ],
-                    "final_settings": dict(
-                        refit[
-                            "final_settings"
-                        ]
-                    ),
-                    "artifacts": dict(
-                        refit[
-                            "artifacts"
-                        ]
-                    ),
-                    "source_run_dir": refit[
-                        "source_run_dir"
-                    ],
-                }
-            except Exception as exc:
-                st.error(
-                    "Final-only refit failed."
-                )
-                st.exception(exc)
-
-    st.caption(
-        "A final-only refit does not replace the outer-validation metrics "
-        f"shown above. Those metrics remain from the original "
-        f"{source_tolerance:g}% validation run."
-    )
-
-    refit_state = st.session_state.get(
-        refit_state_key
-    )
-    if refit_state:
-        refit_settings = refit_state[
-            "final_settings"
-        ]
-        refit_artifacts = refit_state[
-            "artifacts"
-        ]
-        st.success(
+        elif metadata.get("smoothing_applicable") is False:
+            st.caption("Smoothing is inapplicable to the selected preprocessing.")
+        if "requested_max_rank" in metadata:
+            st.caption(f"Requested maximum rank {metadata['requested_max_rank']} · "
+                       f"evaluated up to {metadata.get('effective_max_rank', '—')} "
+                       "for the selected candidate.")
+        cols = st.columns(3)
+        for col, (label, field) in zip(
+            cols,
             (
-                f"Saved {refit_state['tolerance']:g}% final-only refit: "
-                f"{refit_settings['Preprocessing']} | "
-                f"{refit_settings['Region']} | "
-                f"rank {int(refit_settings['Rank'])}"
-            )
+                ("Optimization rank", "optimization_rank"),
+                ("Validation recommended rank", "recommended_rank"),
+                ("Saved rank", "selected_rank"),
+            ),
+        ):
+            col.metric(label, metadata.get(field, settings.get("Rank", "—")))
+        scoring = metadata.get("scoring_unit", "spectrum")
+        st.caption(
+            "App extension · inverse-transformed, soil-level PRESS in original units."
+            if scoring == "soil"
+            else "General A · method-scale PRESS per validation spectrum."
         )
-        st.code(
-            refit_artifacts[
-                "directory"
-            ]
-        )
-        refit_model = Path(
-            refit_artifacts["model"]
-        )
-        refit_workbook = Path(
-            refit_artifacts[
-                "workbook"
-            ]
-        )
-        download_model_col, download_search_col, predict_col = (
-            st.columns(3)
-        )
-        with download_model_col:
-            if refit_model.is_file():
-                st.download_button(
-                    "Download refit model",
-                    data=refit_model.read_bytes(),
-                    file_name=(
-                        refit_model.name
-                    ),
-                    mime=(
-                        "application/octet-stream"
-                    ),
-                    key=(
-                        "download_refit_model_"
-                        f"{result_key}_"
-                        f"{selected_tolerance}"
-                    ),
-                    use_container_width=True,
-                )
-        with download_search_col:
-            if refit_workbook.is_file():
-                st.download_button(
-                    "Download refit selection",
-                    data=(
-                        refit_workbook.read_bytes()
-                    ),
-                    file_name=(
-                        refit_workbook.name
-                    ),
-                    mime=(
-                        "application/vnd.openxmlformats-"
-                        "officedocument.spreadsheetml.sheet"
-                    ),
-                    key=(
-                        "download_refit_search_"
-                        f"{result_key}_"
-                        f"{selected_tolerance}"
-                    ),
-                    use_container_width=True,
-                )
-        with predict_col:
-            if (
-                refit_model.is_file()
-                and st.button(
-                    "Use refit model in Predict",
-                    key=(
-                        "predict_refit_"
-                        f"{result_key}_"
-                        f"{selected_tolerance}"
-                    ),
-                    use_container_width=True,
-                )
-            ):
-                st.session_state[
-                    "soil_mir_predict_model_input"
-                ] = str(
-                    refit_model
-                )
-                st.session_state[
-                    "soil_mir_predict_selected_history_model"
-                ] = {
-                    "run_id": Path(
-                        refit_state[
-                            "source_run_dir"
+        st.subheader("General A candidate sequence")
+        st.dataframe(trials, use_container_width=True, hide_index=True)
+        if len(windows) > 1:
+            st.subheader("Smoothing window comparison")
+            st.dataframe(windows, use_container_width=True, hide_index=True)
+        with st.expander("Rank curves and calibration roster"):
+            st.dataframe(result["final_search"], use_container_width=True, hide_index=True)
+            st.dataframe(roster, use_container_width=True, hide_index=True)
+        if last_run:
+            with st.expander("Refit and save a final model"):
+                with st.form(f"refit_{run_key}_{selected_property}_{result['method']}"):
+                    save_rank = st.number_input(
+                        "Rank to save (0 uses the validation recommendation)",
+                        min_value=0,
+                        max_value=int(metadata.get("requested_max_rank", settings["Rank"])),
+                        value=0,
+                    )
+                    prep = st.selectbox(
+                        "Final preprocessing", ["Optimization winner", *GENERAL_A_METHODS]
+                    )
+                    regions = st.text_area("Final regions (optional, one high low pair per line)")
+                    exclusions = st.text_area(
+                        "Calibration scans to exclude (optional, one ID per line)"
+                    )
+                    reason = st.text_input("Adjustment note")
+                    submitted = st.form_submit_button("Fit and save final model")
+                if submitted:
+                    try:
+                        pairs = [
+                            [float(v) for v in row.split()]
+                            for row in regions.splitlines()
+                            if row.strip()
                         ]
-                    ).name,
-                    "property": result[
-                        "property"
-                    ],
-                    "method": result[
-                        "method"
-                    ],
-                    "path": str(
-                        refit_model
-                    ),
-                    "model_role": (
-                        "final_only_refit"
-                    ),
-                    "refit_tolerance_pct": float(
-                        selected_tolerance
-                    ),
-                }
-                st.session_state.rc6_predict_root = str(Path(last_run).parent)
-                st.session_state.rc6_predict_incoming = True
-                request_section("predict", "Model")
-                st.switch_page(
-                    "pages/5_Predict.py"
-                )
+                        if any(len(row) != 2 for row in pairs):
+                            raise ValueError(
+                                "Each spectral region needs a high and a low wavenumber."
+                            )
+                        refit = refit_saved_run_rank(
+                            last_run,
+                            property_name=selected_property,
+                            method=result["method"],
+                            saved_rank=int(save_rank) or None,
+                            fixed_preprocessing=None if prep == "Optimization winner" else prep,
+                            fixed_regions_cm1=pairs or None,
+                            excluded_scans=[
+                                n.strip() for n in exclusions.splitlines() if n.strip()
+                            ],
+                            reason=reason,
+                        )
+                    except (OSError, ValueError, RuntimeError) as exc:
+                        st.error(str(exc))
+                    else:
+                        st.success(f"Final model saved for Predict: {refit['artifacts']['model']}")
+    else:
+        table = result.get("tolerance_comparison")
+        if table is None:
+            table = build_tolerance_comparison(
+                result["final_search"],
+                float(result.get("config", {}).get("rmsecv_tolerance_pct", 0.0)),
+            )
+        st.subheader("Historical tolerance comparison")
+        st.dataframe(table, use_container_width=True, hide_index=True)
+        st.caption("Use this run’s settings from Run History to start a new General A calibration.")
 
 elif section == "Diagnostics":
-    predictions = result[
-        "predictions"
-    ][
+    predictions = result["predictions"][
         [
             "Measured",
             "Predicted",
         ]
     ]
-    st.subheader(
-        "Measured vs predicted"
-    )
-    measured_plot = (
-        measured_vs_predicted_figure(
-            predictions["Measured"],
-            predictions["Predicted"],
-            title=(
-                f"{result['property']} — "
-                f"{method_label}"
-            ),
-            predicted_label=(
-                "Validation predicted"
-            ),
-        )
+    st.subheader("Measured vs predicted")
+    measured_plot = measured_vs_predicted_figure(
+        predictions["Measured"],
+        predictions["Predicted"],
+        title=(f"{result['property']} — {method_label}"),
+        predicted_label=("Validation predicted"),
     )
     st.pyplot(
         measured_plot,
@@ -776,6 +493,10 @@ elif section == "Diagnostics":
     )
 
     final_search = result["final_search"]
+    if "Smoothing points" in final_search and "Smoothing points" in final_settings:
+        final_search = final_search.loc[
+            final_search["Smoothing points"] == final_settings["Smoothing points"]
+        ]
     selected_path = final_search[
         (final_search["Region"] == final_settings["Region"])
         & (

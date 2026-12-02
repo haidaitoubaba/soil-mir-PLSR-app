@@ -24,7 +24,11 @@ $PythonPrefixArgs = @()
 if ($env:PYTHON_BIN) {
     $PythonExecutable = $env:PYTHON_BIN
 }
-elseif (Get-Command py -ErrorAction SilentlyContinue) {
+elseif ((Test-Path "$Root\.venv\Scripts\python.exe") -and
+        (Test-PythonVersion -Executable "$Root\.venv\Scripts\python.exe")) {
+    $PythonExecutable = "$Root\.venv\Scripts\python.exe"
+}
+if (-not $PythonExecutable -and (Get-Command py -ErrorAction SilentlyContinue)) {
     if (Test-PythonVersion -Executable "py" -PrefixArgs @("-3")) {
         $PythonExecutable = "py"
         $PythonPrefixArgs = @("-3")

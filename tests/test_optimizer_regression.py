@@ -206,16 +206,13 @@ def test_optimizer_searches_explicit_new_preprocessing_candidates():
     assert best["Preprocessing"] in cfg["preprocessing_methods"]
     assert search["Selected"].sum() == 1
 
-    model, _, _, _ = fit_calibration_model(
-        X, y, keys, axis, cfg, labels
-    )
-    assert model["selected_preprocessing"] in cfg["preprocessing_methods"]
-    np.testing.assert_array_equal(
-        predict_model_bundle(model, X, axis).shape, y.shape
-    )
+    with pytest.raises(ValueError, match="Unsupported General A preprocessing") as error:
+        fit_calibration_model(X, y, keys, axis, cfg, labels)
+    for unmapped in ("MSC", "SG Smoothing", "2nd Derivative", "2nd Deriv + SNV", "2nd Deriv + MSC"):
+        assert repr(unmapped) in str(error.value)
 
 
-@pytest.mark.parametrize("name", ["Raw Spectra", "SG Smoothing", "2nd Deriv + MSC"])
+@pytest.mark.parametrize("name", ["Raw Spectra", "SNV", "1st Deriv + MSC"])
 def test_new_preprocessing_can_fit_and_predict_from_model_bundle(name):
     X, y, keys, labels, axis = _dataset()
     cfg = _config(axis)

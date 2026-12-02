@@ -7,14 +7,17 @@ import streamlit as st
 
 from soil_mir.ui_state import section_navigation
 
+from soil_mir.general_a_settings import (
+    GENERAL_A_METHODS,
+    SMOOTHING_WINDOWS,
+    validate_training_options,
+)
 from soil_mir.config import (
     SpectralConfig,
     ValidationConfig,
 )
 from soil_mir.preprocessing import (
     LEGACY_PREPROCESSING_NAMES,
-    PREPROCESSING_NAMES,
-    configured_preprocessing_methods,
 )
 from soil_mir.methods import (
     VALIDATION_METHOD_LABELS,
@@ -106,15 +109,15 @@ _initialize_widget_state(
 )
 _initialize_widget_state(
     "soil_mir_region_windows",
-    7,
+    10,
 )
 _initialize_widget_state(
     "soil_mir_tolerance",
-    5.0,
+    0.0,
 )
 _initialize_widget_state(
     "soil_mir_sg_window",
-    11,
+    17,
 )
 _initialize_widget_state(
     "soil_mir_preprocessing_methods",
@@ -161,7 +164,14 @@ _initialize_widget_state(
     1,
 )
 
+_initialize_widget_state("soil_mir_sg_windows", [])
+_initialize_widget_state("soil_mir_ks_sg_window", 11)
+_initialize_widget_state("soil_mir_ks_axis_mode", "native_npt")
+_initialize_widget_state("soil_mir_ks_sg_polyorder", 2)
+
 PROFILE_SESSION_KEYS = {
+    "soil_mir_ks_axis_mode",
+    "soil_mir_sg_windows", "soil_mir_ks_sg_window", "soil_mir_ks_sg_polyorder",
     "soil_mir_selected_properties",
     "soil_mir_wn_range",
     "soil_mir_exclude_co2",
@@ -212,6 +222,15 @@ def draft(config_key):
 st.session_state["cfg_selected_properties"] = [
     prop for prop in draft("soil_mir_selected_properties") if prop in available_properties
 ]
+
+legacy_windows, legacy_tolerance = draft("soil_mir_region_windows"), draft("soil_mir_tolerance")
+if legacy_windows != 10 or legacy_tolerance != 0:
+    st.info(f"The loaded settings used {legacy_windows} initial intervals and "
+            f"{legacy_tolerance:g}% RMSE tolerance. New fits start with ten intervals and "
+            "choose rank from the PRESS curve. The saved model keeps its original recipe.")
+if draft("soil_mir_sg_polyorder") != 2:
+    st.warning("The loaded derivative polynomial order requires a replacement. "
+               "Select quadratic order on the Preprocessing tab to use these settings.")
 
 if section == "Profiles" and output_dir:
     with st.expander("Saved configuration profiles"):
@@ -508,6 +527,18 @@ elif section == "Validation":
                 not in validation_methods
             ),
         )
+        if "kennard_stone" in validation_methods:
+            cfg_widget(st, "selectbox", "OPUS axis for Kennard–Stone sampling",
+                       ["native_npt", "legacy_array_length"],
+                       key=PROFILE_WIDGET_KEYS["soil_mir_ks_axis_mode"],
+                       format_func={"native_npt": "Declared valid points (NPT)",
+                                    "legacy_array_length": "Historical array length"}.get,
+                       help="This grid is used only to select the Kennard–Stone soils.")
+        if "kennard_stone" in validation_methods and ks_representation == "derivative_snv":
+            cfg_widget(st, "number_input", "KS sampling derivative window", min_value=3, step=2,
+                       key=PROFILE_WIDGET_KEYS["soil_mir_ks_sg_window"])
+            cfg_widget(st, "number_input", "KS sampling polynomial order", min_value=0, step=1,
+                       key=PROFILE_WIDGET_KEYS["soil_mir_ks_sg_polyorder"])
         ks_pca_variance = cfg_widget(st, "number_input",
             "KS PCA retained variance",
             min_value=0.50,
@@ -523,79 +554,75 @@ elif section == "Validation":
             ),
         )
 
-    random_seed = cfg_widget(st, "number_input",
+    random_seed = cfg_widget(
+        st,
+        "number_input",
         "Random seed",
         min_value=0,
         step=1,
-        key=PROFILE_WIDGET_KEYS[
-            "soil_mir_random_seed"
-        ],
+        key=PROFILE_WIDGET_KEYS["soil_mir_random_seed"],
     )
 
 elif section == "Preprocessing":
-    st.subheader("PLSR preprocessing candidates")
-    preprocessing_methods = cfg_widget(st, "multiselect",
+    st.subheader("General A preprocessing")
+    prior_methods = draft("soil_mir_preprocessing_methods")
+    options = list(dict.fromkeys([*GENERAL_A_METHODS, *prior_methods]))
+    cfg_widget(
+        st,
+        "multiselect",
         "Preprocessing methods to compare",
-        list(PREPROCESSING_NAMES),
+        options,
         key=PROFILE_WIDGET_KEYS["soil_mir_preprocessing_methods"],
-        help=(
-            "Nested model selection compares every selected method. "
-            "All 11 methods are available; the original four are selected by default "
-            "to preserve earlier workloads. More methods increase run time."
+        format_func=lambda m: m if m in GENERAL_A_METHODS else f"{m} (legacy, replace)",
+    )
+    current_window = draft("soil_mir_sg_window")
+    old_order = draft("soil_mir_sg_polyorder")
+    if old_order != 2:
+        cfg_widget(
+            st,
+            "selectbox",
+            "Derivative polynomial order",
+            [old_order, 2],
+            key=PROFILE_WIDGET_KEYS["soil_mir_sg_polyorder"],
+            format_func=lambda n: "2 (quadratic)" if n == 2 else f"{n} (legacy, replace)",
+        )
+    windows = sorted(set(SMOOTHING_WINDOWS) | {current_window})
+    sg_window = cfg_widget(
+        st,
+        "selectbox",
+        "Savitzky–Golay window",
+        windows,
+        key=PROFILE_WIDGET_KEYS["soil_mir_sg_window"],
+        format_func=lambda n: (
+            f"{n} points" if n in SMOOTHING_WINDOWS else f"{n} points (legacy, replace)"
         ),
     )
+    cfg_widget(
+        st,
+        "multiselect",
+        "Additional smoothing windows to compare",
+        sorted(set(windows) | set(draft("soil_mir_sg_windows"))),
+        key=PROFILE_WIDGET_KEYS["soil_mir_sg_windows"],
+        help="Each window runs a complete General A search inside each training set.",
+    )
     st.caption(
-        f"{len(preprocessing_methods)} of {len(PREPROCESSING_NAMES)} candidates selected. "
-        "SG smoothing and derivatives operate separately within each spectral interval."
-    )
-
-    sg_window = cfg_widget(st, "number_input",
-        "Savitzky–Golay window",
-        min_value=3,
-        step=2,
-        key=PROFILE_WIDGET_KEYS[
-            "soil_mir_sg_window"
-        ],
-    )
-    sg_polyorder = cfg_widget(st, "number_input",
-        "Savitzky–Golay polynomial order",
-        min_value=0,
-        step=1,
-        key=PROFILE_WIDGET_KEYS[
-            "soil_mir_sg_polyorder"
-        ],
+        "The first derivative uses a quadratic polynomial on the full spectral grid. "
+        "Run preflight displays the spacing and physical span of the selected windows. "
+        "Raw spectra and SNV use the measured intensities."
     )
 
 elif section == "Advanced":
-    max_rank = cfg_widget(st, "number_input",
+    max_rank = cfg_widget(
+        st,
+        "number_input",
         "Maximum PLS rank",
         min_value=1,
         max_value=50,
         step=1,
-        key=PROFILE_WIDGET_KEYS[
-            "soil_mir_max_rank"
-        ],
+        key=PROFILE_WIDGET_KEYS["soil_mir_max_rank"],
     )
-    region_windows = cfg_widget(st, "number_input",
-        "Region search windows",
-        min_value=1,
-        max_value=16,
-        step=1,
-        key=PROFILE_WIDGET_KEYS[
-            "soil_mir_region_windows"
-        ],
-        help=(
-            "Backward search cost grows quickly as "
-            "the number of windows increases."
-        ),
-    )
-    tolerance = cfg_widget(st, "number_input",
-        "RMSECV tolerance (%)",
-        min_value=0.0,
-        step=0.5,
-        key=PROFILE_WIDGET_KEYS[
-            "soil_mir_tolerance"
-        ],
+    st.caption(
+        "General A starts with ten intervals. Each candidate’s PRESS curve determines its rank."
     )
     with st.expander("Performance settings"):
         st.caption(
@@ -636,8 +663,8 @@ wn_range = (st.session_state["cfg_wn_min"], st.session_state["cfg_wn_max"])
 exclude_co2 = draft("soil_mir_exclude_co2")
 max_rank = draft("soil_mir_max_rank")
 validation_methods = draft("soil_mir_validation_methods")
-region_windows = draft("soil_mir_region_windows")
-tolerance = draft("soil_mir_tolerance")
+region_windows = 10
+tolerance = 0.0
 use_group_stratification = draft("soil_mir_use_group_stratification")
 internal_cv_folds = draft("soil_mir_internal_cv_folds")
 outer_cv_folds = draft("soil_mir_outer_cv_folds")
@@ -736,12 +763,14 @@ def current_values() -> dict:
         "soil_mir_exclude_co2": exclude_co2,
         "soil_mir_max_rank": int(max_rank),
         "soil_mir_validation_methods": validation_methods,
-        "soil_mir_use_group_stratification": bool(
-            use_group_stratification
-        ),
+        "soil_mir_use_group_stratification": bool(use_group_stratification),
         "soil_mir_region_windows": int(region_windows),
         "soil_mir_tolerance": float(tolerance),
         "soil_mir_sg_window": int(sg_window),
+        "soil_mir_sg_windows": list(draft("soil_mir_sg_windows")),
+        "soil_mir_ks_sg_window": int(draft("soil_mir_ks_sg_window")),
+        "soil_mir_ks_axis_mode": draft("soil_mir_ks_axis_mode"),
+        "soil_mir_ks_sg_polyorder": int(draft("soil_mir_ks_sg_polyorder")),
         "soil_mir_sg_polyorder": int(sg_polyorder),
         "soil_mir_preprocessing_methods": list(preprocessing_methods),
         "soil_mir_random_seed": int(random_seed),
@@ -752,9 +781,7 @@ def current_values() -> dict:
         "soil_mir_ks_representation": ks_representation,
         "soil_mir_ks_pca_variance": float(ks_pca_variance),
         "soil_mir_outer_n_jobs": int(outer_n_jobs),
-        "soil_mir_inner_thread_limit": int(
-            inner_thread_limit
-        ),
+        "soil_mir_inner_thread_limit": int(inner_thread_limit),
         "soil_mir_reference_ranges": parsed_reference_ranges(),
     }
 
@@ -775,12 +802,14 @@ def validate_current_configuration() -> dict:
         random_seed=int(random_seed),
     )
     spectral.validate()
-    configured_preprocessing_methods(
-        {
-            "preprocessing_methods": list(preprocessing_methods),
-            "sg_polyorder": int(sg_polyorder),
-        }
-    )
+    validate_training_options({
+        "preprocessing_methods": list(preprocessing_methods), "sg_window": sg_window,
+        "sg_windows": draft("soil_mir_sg_windows"), "sg_polyorder": sg_polyorder,
+        "max_rank": max_rank,
+    })
+    if "kennard_stone" in validation_methods and ks_representation == "derivative_snv":
+        SpectralConfig(sg_window=draft("soil_mir_ks_sg_window"),
+                       sg_polyorder=draft("soil_mir_ks_sg_polyorder")).validate()
     validation.validate()
 
     if not selected_properties:

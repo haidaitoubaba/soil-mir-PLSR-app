@@ -9,6 +9,10 @@ echo Platform: Windows
 echo.
 
 if defined PYTHON_BIN goto custom_python
+if exist "%ROOT%.venv\Scripts\python.exe" (
+    "%ROOT%.venv\Scripts\python.exe" -c "import sys; raise SystemExit(sys.version_info < (3, 10))" >nul 2>&1
+    if not errorlevel 1 goto project_python
+)
 
 where py >nul 2>&1
 if not errorlevel 1 goto try_py
@@ -33,6 +37,11 @@ goto finish
 
 :custom_python
 "%PYTHON_BIN%" "%ROOT%scripts\launch_app.py"
+set "EXIT_CODE=%ERRORLEVEL%"
+goto finish
+
+:project_python
+"%ROOT%.venv\Scripts\python.exe" "%ROOT%scripts\launch_app.py"
 set "EXIT_CODE=%ERRORLEVEL%"
 goto finish
 

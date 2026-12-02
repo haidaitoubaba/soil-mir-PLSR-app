@@ -331,12 +331,9 @@ def analysis_settings() -> dict:
         "max_rank": int(
             st.session_state["soil_mir_max_rank"]
         ),
-        "region_search_n_windows": int(
-            st.session_state["soil_mir_region_windows"]
-        ),
-        "rmsecv_tolerance_pct": float(
-            st.session_state["soil_mir_tolerance"]
-        ),
+        "sg_windows": list(st.session_state.get("soil_mir_sg_windows", [])),
+        "ks_sg_window": int(st.session_state.get("soil_mir_ks_sg_window", 11)),
+        "ks_sg_polyorder": int(st.session_state.get("soil_mir_ks_sg_polyorder", 2)),
         "sg_window": int(
             st.session_state["soil_mir_sg_window"]
         ),
@@ -473,13 +470,19 @@ resume_run_dir_text = st.session_state.get(
 resume_manifest = None
 qc_manifest = None
 opus_axis_mode = OPUS_NATIVE
+ks_axis_mode = st.session_state.get("soil_mir_ks_axis_mode", OPUS_NATIVE)
 if resume_run_dir_text:
     try:
         resume_manifest = read_run_manifest(
             resume_run_dir_text
         )
         saved_config = load_run_config(resume_run_dir_text)
+        from soil_mir.general_a_settings import ALGORITHM_VERSION
+        if saved_config.get("algorithm_version") != ALGORITHM_VERSION:
+            raise ValueError("Open this historical run in Results or use its configuration "
+                             "for a new General A run.")
         opus_axis_mode = saved_config.get("opus_axis_mode", OPUS_LEGACY)
+        ks_axis_mode = saved_config.get("ks_axis_mode") or opus_axis_mode
         qc_manifest = saved_config.get("qc_manifest")
     except Exception as exc:
         st.warning(
@@ -586,6 +589,7 @@ preflight_payload = {
     "methods": methods,
     "settings": settings,
     "opus_axis_mode": opus_axis_mode,
+    "ks_axis_mode": ks_axis_mode if "kennard_stone" in methods else opus_axis_mode,
     "qc_manifest_id": qc_manifest["manifest_id"] if qc_manifest else "",
     "reference_ranges": reference_ranges,
     "fallback_exclude_co2": bool(
@@ -677,6 +681,11 @@ if section == "Preflight":
                             )
                         ),
                         cache_root=cache_root,
+                        **(
+                            {"ks_axis_mode": ks_axis_mode}
+                            if "kennard_stone" in methods and ks_axis_mode != opus_axis_mode
+                            else {}
+                        ),
                         **(
                             {"opus_axis_mode": opus_axis_mode}
                             if opus_axis_mode != OPUS_NATIVE else {}

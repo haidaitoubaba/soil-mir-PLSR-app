@@ -18,6 +18,10 @@ PROFILE_WIDGET_KEYS = {
     "soil_mir_region_windows": "cfg_region_windows",
     "soil_mir_tolerance": "cfg_tolerance",
     "soil_mir_sg_window": "cfg_sg_window",
+    "soil_mir_sg_windows": "cfg_sg_windows",
+    "soil_mir_ks_sg_window": "cfg_ks_sg_window",
+    "soil_mir_ks_axis_mode": "cfg_ks_axis_mode",
+    "soil_mir_ks_sg_polyorder": "cfg_ks_sg_polyorder",
     "soil_mir_sg_polyorder": "cfg_sg_polyorder",
     "soil_mir_preprocessing_methods": "cfg_preprocessing_methods",
     "soil_mir_random_seed": "cfg_random_seed",
@@ -37,6 +41,11 @@ def profile_widget_updates(
     available_properties: list[str] | tuple[str, ...],
 ) -> dict:
     """Translate saved configuration values into explicit Streamlit widget state."""
+    settings = dict(settings)
+    settings.setdefault("soil_mir_ks_axis_mode", "native_npt")
+    settings.setdefault("soil_mir_ks_sg_window", settings.get("soil_mir_sg_window", 11))
+    settings.setdefault("soil_mir_ks_sg_polyorder", settings.get("soil_mir_sg_polyorder", 2))
+    settings.setdefault("soil_mir_sg_windows", [])
     updates = {}
     for config_key, widget_key in PROFILE_WIDGET_KEYS.items():
         if config_key not in settings:

@@ -58,6 +58,9 @@ def list_model_catalog(output_root, manifests=None):
                 identity = _model_id(root, run_id, property_name, method, role, tolerance, path)
                 variant = ("Validated final model" if role == "validated_final_model"
                            else f"Final-only refit {tolerance}%")
+                if record.get("refit_saved_rank") is not None:
+                    stamp = str(record.get("created_at", "")).split("+")[0]
+                    variant = f"General A final refit · rank {record['refit_saved_rank']} · {stamp}"
                 entries.append({
                     "id": identity, "path": str(path), "run_id": run_id,
                     "run_dir": str(run_dir), "root": str(root),
@@ -182,6 +185,8 @@ def preview_model(path, entry=None):
             note = f"Historical summary unavailable: {exc}"
     return {
         "fields": {key: _display(value) for key, value in fields.items()},
+        "algorithm_version": bundle.get("algorithm_version"),
+        "opus_axis_mode": bundle.get("opus_axis_mode"),
         "metrics": {key: _display(metrics.get(key)) for key in METRIC_NAMES},
         "validation_samples": _display(entry.get("validation_samples")),
         "source_only": role == "final_only_refit",

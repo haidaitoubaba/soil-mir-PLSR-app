@@ -23,6 +23,7 @@ from soil_mir.metrics import (
     grouped_average_frame,
     regression_metrics,
 )
+from soil_mir.general_a_settings import ALGORITHM_VERSION
 from soil_mir.preprocessing import transform_preprocessor
 from soil_mir.transforms import back_transform
 
@@ -41,6 +42,12 @@ def _validate_bundle(bundle: dict) -> None:
         raise ValueError(
             "The selected file is not a Soil MIR model bundle."
         )
+    if bundle.get("algorithm_version") == ALGORITHM_VERSION:
+        required = {"quant2_predictor", "wavenumbers", "response_transform",
+                    "response_transform_parameter"}
+        if required.difference(bundle) or bundle.get("quant2_predictor") is None:
+            raise ValueError("Incomplete General A predictor or response transform.")
+        return
     missing = sorted(REQUIRED_MODEL_KEYS.difference(bundle))
     if missing:
         raise ValueError(
@@ -323,6 +330,7 @@ def load_external_opus_library(
     crop_min_cm1: float | None = None,
     crop_max_cm1: float | None = None,
     coverage: dict | None = None,
+    source_rows: dict | None = None,
 ) -> tuple[
     dict[str, np.ndarray],
     np.ndarray,
@@ -386,6 +394,16 @@ def load_external_opus_library(
         coverage["effective"] = {
             name: _axis_summary(axis) for name, (_, axis) in raw.items()
         }
+    if source_rows is not None:
+        source_rows.update(raw)
+        low = max(float(np.min(axis)) for _, axis in raw.values())
+        high = min(float(np.max(axis)) for _, axis in raw.values())
+        if high <= low:
+            raise ValueError("External spectra have no common measured range.")
+        first_axis = next(iter(raw.values()))[1]
+        grid = np.unique(np.r_[low, first_axis[(first_axis > low) & (first_axis < high)], high])
+        return {name: row[0] for name, row in raw.items()}, grid[::-1], cache_stats
+
     raw_spectra = {
         name: values
         for name, (values, _axis) in raw.items()
@@ -510,6 +528,7 @@ def predict_external_dataset(
     sample_col: str = "Sample",
     reference_value_col: str = "Reference Value",
     max_extrapolation_cm1: float = 0.25,
+    source_rows: dict | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame, dict]:
     """Predict external spectra and optionally calculate validation metrics.
 
@@ -559,7 +578,8 @@ def predict_external_dataset(
                 .to_numpy()
             )
     else:
-        file_names = sorted(Path(key).name for key in spectra_lookup)
+        file_names = (sorted(spectra_lookup) if bundle.get("algorithm_version") == ALGORITHM_VERSION
+                      else sorted(Path(key).name for key in spectra_lookup))
         sample_ids = np.asarray(file_names, dtype=str)
 
     # CSV scan IDs can contain slashes. Existing path-based callers can still
@@ -583,29 +603,37 @@ def predict_external_dataset(
             f"First missing file: {missing[0]}"
         )
 
-    X_external_raw = np.vstack(
-        [
-            spectra_lookup[resolved[name]]
-            for name in file_names
-        ]
-    )
-    X_external = resample_spectra_to_model_grid(
-        X_external_raw,
-        raw_wavenumbers,
-        bundle["wavenumbers"],
-        max_extrapolation_cm1=(
-            max_extrapolation_cm1
-        ),
-    )
-    X_preprocessed = transform_preprocessor(
-        bundle["preprocessing_state"],
-        X_external,
-    )
-    predicted_transformed = (
-        bundle["pls_model"]
-        .predict(X_preprocessed)
-        .ravel()
-    )
+    if bundle.get("algorithm_version") == ALGORITHM_VERSION:
+        from soil_mir.quant2_training import predict_method_scale
+
+        raw = source_rows if source_rows is not None else {
+            key: (row, raw_wavenumbers) for key, row in spectra_lookup.items()
+        }
+        predicted_transformed = predict_method_scale(bundle, [raw[resolved[n]] for n in file_names])
+    else:
+        X_external_raw = np.vstack(
+            [
+                spectra_lookup[resolved[name]]
+                for name in file_names
+            ]
+        )
+        X_external = resample_spectra_to_model_grid(
+            X_external_raw,
+            raw_wavenumbers,
+            bundle["wavenumbers"],
+            max_extrapolation_cm1=(
+                max_extrapolation_cm1
+            ),
+        )
+        X_preprocessed = transform_preprocessor(
+            bundle["preprocessing_state"],
+            X_external,
+        )
+        predicted_transformed = (
+            bundle["pls_model"]
+            .predict(X_preprocessed)
+            .ravel()
+        )
     predicted = back_transform(
         predicted_transformed,
         bundle["response_transform"],
@@ -623,6 +651,8 @@ def predict_external_dataset(
             "Predicted": predicted,
         }
     )
+    if bundle.get("algorithm_version") == ALGORITHM_VERSION:
+        replicate["Method-scale prediction"] = predicted_transformed
     if measured is not None:
         replicate.insert(
             2,
@@ -683,12 +713,17 @@ def predict_opus_directory(
     axis_mode = saved_axis_mode if opus_axis_mode is None else opus_axis_mode
     if axis_mode not in (OPUS_NATIVE, OPUS_LEGACY):
         raise ValueError(f"Unknown OPUS axis mode: {axis_mode}")
+    if bundle.get("algorithm_version") == ALGORITHM_VERSION and axis_mode != saved_axis_mode:
+        raise ValueError(f"This General A model was calibrated with {saved_axis_mode}. "
+                         "Select Match saved model to apply its recorded OPUS read settings.")
     reference_filenames = (
         _reference_filenames(reference)
         if reference is not None
         else None
     )
     coverage = {}
+    general_a = bundle.get("algorithm_version") == ALGORITHM_VERSION
+    source_rows = {} if general_a else None
     spectra, raw_wavenumbers, cache_stats = (
         load_external_opus_library(
             spectra_dir,
@@ -698,13 +733,27 @@ def predict_opus_directory(
             crop_min_cm1=crop_min_cm1,
             crop_max_cm1=crop_max_cm1,
             coverage=coverage,
+            **({"source_rows": source_rows} if general_a else {}),
         )
     )
     compatibility = spectral_compatibility(
         bundle["wavenumbers"], raw_wavenumbers, coverage,
-        mode=extrapolation_mode, manual_tolerance=max_extrapolation_cm1,
+        mode=("Manual" if general_a else extrapolation_mode),
+        manual_tolerance=(1e-6 * float(np.median(np.abs(np.diff(bundle["wavenumbers"]))))
+                          if general_a else max_extrapolation_cm1),
         automatic_limit=automatic_limit_cm1,
     )
+    if general_a:
+        compatibility["requires_confirmation"] = False
+        compatibility["metadata"]["Endpoint extrapolation mode"] = "General A measured coverage"
+        if not compatibility["compatible"]:
+            lo, hi = np.min(bundle["wavenumbers"]), np.max(bundle["wavenumbers"])
+            tol = compatibility["tolerance"]
+            gaps = [f"{name} ({r['minimum']:.4f}–{r['maximum']:.4f} cm⁻¹)"
+                    for name, r in coverage.get("effective", {}).items()
+                    if r["minimum"] > lo + tol or r["maximum"] < hi - tol]
+            compatibility["reason"] = (f"Model needs {lo:.4f}–{hi:.4f} cm⁻¹. "
+                                       f"Insufficient measured coverage: {', '.join(gaps)}")
     if inspect_only:
         return {"compatibility": compatibility}
     if not compatibility["compatible"]:
@@ -723,6 +772,7 @@ def predict_opus_directory(
             spectra,
             raw_wavenumbers,
             reference,
+            **({"source_rows": source_rows} if general_a else {}),
             max_extrapolation_cm1=(
                 max_extrapolation_cm1
             ),

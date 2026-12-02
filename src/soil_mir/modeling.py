@@ -19,13 +19,13 @@ from soil_mir.preprocessing import (
     spectral_preprocessing_base,
     transform_preprocessor,
 )
+from soil_mir.quant2_training import ALGORITHM_VERSION, fit_general_a, predict_method_scale
 from soil_mir.regions import (
     choose_with_tolerance,
-    prepare_region_config,
     region_metadata,
     select_region,
 )
-from soil_mir.splits import cv_splits_for_training, inner_split_info
+from soil_mir.splits import cv_splits_for_training
 from soil_mir.transforms import apply_transform, back_transform
 
 
@@ -449,197 +449,7 @@ def fit_calibration_model(
     cfg: dict,
     group_labels: np.ndarray,
 ) -> tuple[dict, dict, list, pd.DataFrame]:
-    if "_regions" not in cfg:
-        cfg = prepare_region_config(
-            cfg,
-            wavenumbers,
-        )
-
-    transform_method = cfg.get("transform", "none")
-    y_t, lam = apply_transform(
-        y_original,
-        transform_method,
-    )
-    search, best = optimize_plsr_grouped(
-        X,
-        y_t,
-        y_original,
-        groups,
-        group_labels,
-        cfg,
-        transform_method,
-        lam,
-        int(cfg["random_seed"]),
-    )
-
-    initial_X, initial_cfg = select_region(
-        X,
-        cfg,
-        best["Region"],
-    )
-    keep, removed_samples = remove_concentration_outliers_mc(
-        initial_X,
-        y_t,
-        groups,
-        initial_cfg,
-        best["Preprocessing"],
-        best["Rank"],
-    )
-
-    y_clean = y_original[keep]
-    groups_clean = groups[keep]
-    group_labels_clean = group_labels[keep]
-    inner_split_info(
-        groups_clean,
-        group_labels_clean,
-        cfg,
-        int(cfg["random_seed"]),
-    )
-
-    if (
-        cfg["method"] == "logo"
-        and cfg.get("model_role") == "final_all_samples"
-        and len(np.unique(group_labels_clean)) < 3
-    ):
-        raise ValueError(
-            "Final LOGO calibration requires at least three retained treatments."
-        )
-
-    y_clean_t, lam = apply_transform(
-        y_clean,
-        transform_method,
-    )
-    initial_search = search.assign(
-        Phase="Initial calibration search"
-    )
-
-    if removed_samples:
-        search, best = optimize_plsr_grouped(
-            X[keep],
-            y_clean_t,
-            y_clean,
-            groups_clean,
-            group_labels_clean,
-            cfg,
-            transform_method,
-            lam,
-            int(cfg["random_seed"]),
-        )
-
-    selection_summary = search.assign(
-        Phase="Final calibration search",
-        **{
-            "Selection Scope": (
-                "Internal CV on final calibration data; "
-                "not held-out validation"
-            )
-        },
-    )
-    calibration_search = (
-        pd.concat(
-            [initial_search, selection_summary],
-            ignore_index=True,
-        )
-        if removed_samples
-        else selection_summary.copy()
-    )
-
-    X_clean, region_cfg = select_region(
-        X[keep],
-        cfg,
-        best["Region"],
-    )
-    selected_region = cfg["_regions"][best["Region"]]
-    selected_wavenumbers = np.asarray(wavenumbers)[
-        selected_region["indices"]
-    ]
-
-    fitted_prep, X_clean_prep = fit_transform_preprocessor(
-        best["Preprocessing"],
-        X_clean,
-        region_cfg,
-    )
-    n_comp = min(
-        best["Rank"],
-        X_clean_prep.shape[0] - 1,
-        X_clean_prep.shape[1],
-    )
-    if n_comp < 1:
-        raise RuntimeError(
-            "The selected PLS rank is invalid for the final calibration data."
-        )
-
-    pls = PLSRegression(
-        n_components=n_comp,
-        scale=False,
-    )
-    pls.fit(
-        X_clean_prep,
-        y_clean_t,
-    )
-
-    model_bundle = {
-        "preprocessing_state": fitted_prep,
-        "preprocessing": fitted_prep,
-        "pls_model": pls,
-        "model": pls,
-        "selected_preprocessing": best["Preprocessing"],
-        "selected_rank": int(best["Rank"]),
-        "requested_rank": int(best["Rank"]),
-        "fitted_rank": int(n_comp),
-        "selected_calibration_rmsecv": best["RMSECV"],
-        "rmsecv_tolerance_pct": cfg.get(
-            "rmsecv_tolerance_pct",
-            2.0,
-        ),
-        "minimum_calibration_rmsecv": best["Minimum RMSECV"],
-        "actual_rmsecv_increase_pct": best[
-            "RMSECV Increase (%)"
-        ],
-        "selected_region": best["Region"],
-        "region_search_n_windows": cfg.get(
-            "region_search_n_windows",
-            10,
-        ),
-        "region_search_windows": cfg["_region_windows"],
-        "selected_regions_cm1": selected_region["intervals"],
-        "regions_label": selected_region["label"],
-        "requested_regions_cm1": selected_region[
-            "requested_intervals"
-        ],
-        "bundle_version": 3,
-        **({"opus_axis_mode": cfg["opus_axis_mode"]} if "opus_axis_mode" in cfg else {}),
-        "calibration_search_results": calibration_search,
-        "training_sample_ids": sorted(set(groups_clean)),
-        "wavenumbers": selected_wavenumbers.copy(),
-        "exclude_co2": bool(cfg.get("exclude_co2", False)),
-        "co2_exclude_min": cfg.get("co2_exclude_min"),
-        "co2_exclude_max": cfg.get("co2_exclude_max"),
-        "response_transform": transform_method,
-        "response_transform_parameter": lam,
-        "property_name": cfg["property_name"],
-        "units": cfg.get("units", ""),
-        "training_sample_count": int(
-            len(np.unique(groups_clean))
-        ),
-        "training_spectrum_count": int(len(X_clean)),
-        "removed_sample_ids": list(removed_samples),
-        "validation_method": cfg["method"],
-        "inner_validation_method": (
-            "leave_one_treatment_out"
-            if cfg["method"] == "logo"
-            else "sample_grouped_kfold"
-        ),
-        "internal_cv_folds": cfg.get("internal_cv_folds"),
-        "calibration_scope": "all retained calibration samples",
-    }
-
-    return (
-        model_bundle,
-        best,
-        removed_samples,
-        selection_summary,
-    )
+    return fit_general_a(X, y_original, groups, wavenumbers, cfg, group_labels)
 
 
 def predict_model_bundle(
@@ -649,6 +459,15 @@ def predict_model_bundle(
 ) -> np.ndarray:
     X = np.asarray(X, dtype=float)
     source = validate_wavenumbers(source_wavenumbers)
+    if bundle.get("algorithm_version") == ALGORITHM_VERSION:
+        if X.ndim != 2 or X.shape[1] != len(source):
+            raise ValueError("External matrix must match its source axis.")
+        predicted = predict_method_scale(bundle, ((row, source) for row in X))
+        values = back_transform(predicted, bundle["response_transform"],
+                                bundle["response_transform_parameter"])
+        if not np.isfinite(values).all():
+            raise ValueError("External predictions are non-finite after inverse transformation.")
+        return values
     target = validate_wavenumbers(bundle["wavenumbers"])
 
     if (

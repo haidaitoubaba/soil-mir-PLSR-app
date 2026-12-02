@@ -8,6 +8,11 @@ import numpy as np
 import pandas as pd
 
 from soil_mir.config import ColumnConfig
+from soil_mir.general_a_settings import (
+    ALGORITHM_VERSION,
+    split_design_config,
+    validate_training_options,
+)
 from soil_mir.io.spectra import load_spectra_cached
 from soil_mir.io.scan_sources import reference_keys
 from soil_mir.io.opus import OPUS_NATIVE, align_spectral_library
@@ -19,7 +24,6 @@ from soil_mir.modeling import fit_calibration_model
 from soil_mir.services.qc_manifest import (
     check_retained_counts, filter_reference, validate_manifest,
 )
-from soil_mir.regions import prepare_region_config
 from soil_mir.transforms import apply_transform
 from soil_mir.validation import (
     numerical_thread_context,
@@ -62,6 +66,9 @@ class CalibrationDataset:
     opus_axis_mode: str = OPUS_NATIVE
     qc_manifest_id: str = ""
     excluded_qc_rows: int = 0
+    scan_names: tuple[str, ...] = ()
+    raw_spectra: tuple = ()
+    ks_axis_mode: str | None = None
 
 
 def _normalise_group_labels(
@@ -145,6 +152,7 @@ def load_calibration_dataset(
     ref_max: float | None = None,
     *,
     opus_axis_mode: str = OPUS_NATIVE,
+    ks_axis_mode: str | None = None,
     qc_manifest: dict | None = None,
 ) -> CalibrationDataset:
     if not np.isfinite([wn_min, wn_max]).all() or wn_min >= wn_max:
@@ -238,13 +246,21 @@ def load_calibration_dataset(
             "require_absorbance": True} if qc_manifest else {}),
     )
 
+    design_mode = ks_axis_mode or opus_axis_mode
+    design_spectra = spectra_by_name
+    if design_mode != opus_axis_mode:
+        design_spectra, _ = load_spectra_cached(
+            spectra_dir, filenames, cache_root=cache_root, opus_axis_mode=design_mode,
+            **({"content_hashes": {f["filename"]: f["sha256"] for f in qc_manifest["files"]},
+                "require_absorbance": True} if qc_manifest else {}),
+        )
     raw_spectra = {
         name: values
-        for name, (values, _axis) in spectra_by_name.items()
+        for name, (values, _axis) in design_spectra.items()
     }
     raw_axes = {
         name: axis
-        for name, (_values, axis) in spectra_by_name.items()
+        for name, (_values, axis) in design_spectra.items()
     }
     axis_lengths = [
         len(axis)
@@ -315,6 +331,9 @@ def load_calibration_dataset(
         sample_ids=sample_ids,
         group_labels=group_labels,
         wavenumbers=target_axis[mask],
+        scan_names=tuple(filenames),
+        raw_spectra=tuple(spectra_by_name[name] for name in filenames),
+        ks_axis_mode=design_mode,
         property_name=property_sheet,
         opus_axis_mode=opus_axis_mode,
         units=units,
@@ -365,13 +384,28 @@ def load_calibration_dataset(
     )
 
 
+def _general_a_dataset_config(dataset, cfg, sg_windows, ks_sg_window, ks_sg_polyorder):
+    cfg = dict(cfg, algorithm_version=ALGORITHM_VERSION, region_search_n_windows=10,
+               sg_windows=list(dict.fromkeys([cfg["sg_window"], *(sg_windows or ())])),
+               ks_sg_window=ks_sg_window,
+               ks_sg_polyorder=ks_sg_polyorder)
+    cfg.pop("rmsecv_tolerance_pct", None)
+    validate_training_options(cfg)
+    if dataset.scan_names:
+        cfg["_scan_names"] = dataset.scan_names
+    if dataset.raw_spectra:
+        cfg["_raw_spectra"] = dataset.raw_spectra
+    cfg["ks_axis_mode"] = dataset.ks_axis_mode or dataset.opus_axis_mode
+    return split_design_config(cfg, dataset.wavenumbers)
+
+
 def run_validation_analysis(
     dataset: CalibrationDataset,
     *,
     method: str,
     max_rank: int,
-    region_search_n_windows: int,
-    rmsecv_tolerance_pct: float,
+    region_search_n_windows: int = 10,
+    rmsecv_tolerance_pct: float = 0.0,
     sg_window: int,
     sg_polyorder: int,
     random_seed: int,
@@ -384,11 +418,16 @@ def run_validation_analysis(
     wn_min: float,
     wn_max: float,
     preprocessing_methods: list[str] | tuple[str, ...] | None = None,
+    sg_windows: list[int] | None = None,
+    ks_sg_window: int = 11,
+    ks_sg_polyorder: int = 2,
     outer_n_jobs: int = 1,
     inner_thread_limit: int | None = 1,
     use_group_stratification: bool = True,
     progress_callback=None,
     cancel_event=None,
+    fold_archive_dir=None,
+    fold_fingerprint=None,
 ) -> dict:
     cfg = {
         "wn_min": float(wn_min),
@@ -440,11 +479,12 @@ def run_validation_analysis(
         "group_count": dataset.group_count,
         "missing_group_samples": dataset.missing_group_samples,
     }
-    cfg = prepare_region_config(
-        cfg,
-        dataset.wavenumbers,
-    )
+    cfg = _general_a_dataset_config(dataset, cfg, sg_windows, ks_sg_window, ks_sg_polyorder)
 
+    if fold_archive_dir:
+        if not fold_fingerprint:
+            raise ValueError("A persisted fold needs its input and settings fingerprint.")
+        cfg.update(_fold_archive_dir=str(fold_archive_dir), _fold_fingerprint=fold_fingerprint)
     result = run_validation(
         dataset.X,
         dataset.y,
@@ -471,8 +511,8 @@ def refit_final_model_only(
     *,
     method: str,
     max_rank: int,
-    region_search_n_windows: int,
-    rmsecv_tolerance_pct: float,
+    region_search_n_windows: int = 10,
+    rmsecv_tolerance_pct: float = 0.0,
     sg_window: int,
     sg_polyorder: int,
     random_seed: int,
@@ -485,16 +525,17 @@ def refit_final_model_only(
     wn_min: float,
     wn_max: float,
     preprocessing_methods: list[str] | tuple[str, ...] | None = None,
+    sg_windows: list[int] | None = None,
+    saved_rank: int | None = None,
+    fixed_regions_cm1=None,
+    fixed_preprocessing=None,
+    ks_sg_window: int = 11,
+    ks_sg_polyorder: int = 2,
     outer_n_jobs: int = 1,
     inner_thread_limit: int | None = 1,
     use_group_stratification: bool = True,
 ) -> dict:
-    """Refit only the final all-data model at a selected tolerance.
-
-    No outer validation splits are rerun. The internal final-calibration
-    search is rerun on all eligible calibration samples so the resulting
-    model follows the same scientific selection path as a full run.
-    """
+    """Independently optimize the final calibration and optionally save an evaluated rank."""
     cfg = {
         "wn_min": float(wn_min),
         "wn_max": float(wn_max),
@@ -565,10 +606,13 @@ def refit_final_model_only(
         "group_count": dataset.group_count,
         "missing_group_samples": dataset.missing_group_samples,
     }
-    cfg = prepare_region_config(
-        cfg,
-        dataset.wavenumbers,
-    )
+    cfg = _general_a_dataset_config(dataset, cfg, sg_windows, ks_sg_window, ks_sg_polyorder)
+    if saved_rank is not None:
+        cfg["saved_rank"] = saved_rank
+    if fixed_regions_cm1 is not None:
+        cfg["fixed_regions_cm1"] = fixed_regions_cm1
+    if fixed_preprocessing is not None:
+        cfg["fixed_preprocessing"] = fixed_preprocessing
 
     with numerical_thread_context(cfg):
         (
@@ -588,9 +632,7 @@ def refit_final_model_only(
     final_model.update(
         artifact_role="final_only_refit",
         outer_validation_rerun=False,
-        refit_tolerance_pct=float(
-            rmsecv_tolerance_pct
-        ),
+        refit_saved_rank=final_model.get("selected_rank"),
     )
     return {
         "property": dataset.property_name,
@@ -603,9 +645,7 @@ def refit_final_model_only(
         ),
         "config": cfg,
         "dataset": dataset,
-        "refit_tolerance_pct": float(
-            rmsecv_tolerance_pct
-        ),
+        "refit_saved_rank": final_model.get("selected_rank"),
         "outer_validation_rerun": False,
     }
 
@@ -615,8 +655,8 @@ def preflight_validation_methods(
     *,
     methods: list[str],
     max_rank: int,
-    region_search_n_windows: int,
-    rmsecv_tolerance_pct: float,
+    region_search_n_windows: int = 10,
+    rmsecv_tolerance_pct: float = 0.0,
     sg_window: int,
     sg_polyorder: int,
     random_seed: int,
@@ -629,14 +669,28 @@ def preflight_validation_methods(
     wn_min: float,
     wn_max: float,
     preprocessing_methods: list[str] | tuple[str, ...] | None = None,
+    sg_windows: list[int] | None = None,
+    ks_sg_window: int = 11,
+    ks_sg_polyorder: int = 2,
     outer_n_jobs: int = 1,
     inner_thread_limit: int | None = 1,
     use_group_stratification: bool = True,
 ) -> pd.DataFrame:
-    apply_transform(
-        dataset.y,
-        dataset.transform,
-    )
+    values = np.asarray(dataset.y, dtype=float)
+    transform = dataset.transform.strip().lower()
+    if not np.isfinite(values).all():
+        raise ValueError("Reference values must be finite.")
+    if transform == "boxcox" and np.any(values <= 0):
+        raise ValueError("boxcox requires all reference values > 0 (no zeros)")
+    if transform not in ("boxcox", "yeojohnson"):
+        apply_transform(values, transform)
+    if dataset.raw_spectra:
+        # Same coarsest calibration spacing used by common_calibration_axis.
+        spacing = max(abs(a[-1] - a[0]) / (len(a) - 1) for _, a in dataset.raw_spectra)
+    else:
+        spacing = float(np.median(np.abs(np.diff(dataset.wavenumbers))))
+    windows = list(dict.fromkeys([sg_window, *(sg_windows or [])]))
+    spans = ", ".join(f"{n} pt: {(n - 1) * spacing:.3f}" for n in windows)
     records = []
 
     for method in methods:
@@ -720,10 +774,7 @@ def preflight_validation_methods(
         }
 
         try:
-            cfg = prepare_region_config(
-                cfg,
-                dataset.wavenumbers,
-            )
+            cfg = _general_a_dataset_config(dataset, cfg, sg_windows, ks_sg_window, ks_sg_polyorder)
             splits, split_info = outer_splits(
                 dataset.X,
                 dataset.sample_ids,
@@ -789,6 +840,8 @@ def preflight_validation_methods(
                         else "No"
                     ),
                     "Outer splits": len(splits),
+                    "Final grid spacing (cm⁻¹)": spacing,
+                    "Derivative spans on final grid (cm⁻¹)": spans,
                     "Details": split_info.get(
                         "splitter",
                         method,

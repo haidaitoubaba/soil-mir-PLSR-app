@@ -13,6 +13,7 @@ from soil_mir.io.scan_sources import reference_keys
 from soil_mir.io.spectra import list_spectrum_names, source_path
 from soil_mir.services.model_catalog import list_model_catalog, model_file_identity
 from soil_mir.ui_models import render_model_preview, select_catalog_model
+from soil_mir.general_a_settings import ALGORITHM_VERSION
 from soil_mir.ui_state import remember_widget, request_section, reset_remembered, section_navigation
 
 from soil_mir.plotting import (
@@ -74,15 +75,20 @@ def clear_model():
     state.soil_mir_predict_model_input = ""
     state.pop("soil_mir_predict_selected_history_model", None)
     state.pop("rc6_predict_model_identity", None)
+    state.pop("rc6_predict_saved_axis", None)
 
 
-def apply_model(path, entry=None):
+def apply_model(path, preview, entry=None):
     signature = model_file_identity(path)
     active = (signature, entry.get("id") if entry else None)
     if state.get("rc6_predict_model_identity") != active:
         invalidate_compatibility()
     state.rc6_predict_model_identity = active
     state.soil_mir_predict_model_input = signature[0]
+    state.rc6_predict_saved_axis = (
+        preview.get("opus_axis_mode") if preview.get("algorithm_version") == ALGORITHM_VERSION
+        else None
+    )
     if entry:
         state.soil_mir_predict_selected_history_model = dict(entry)
     else:
@@ -192,7 +198,7 @@ if section == "Model":
             if preview is not None and (
                 preferred is not None or st.button("Use selected saved model")
             ):
-                apply_model(candidate["path"], candidate)
+                apply_model(candidate["path"], preview, candidate)
             elif already_applied and preview is not None:
                 # Alias updates are display-only and do not change the selected artifact.
                 state.soil_mir_predict_selected_history_model = dict(candidate)
@@ -214,7 +220,7 @@ if section == "Model":
             preview = render_model_preview(path, None, "rc6_predict_preview",
                                            automatic=already_applied)
             if preview is not None and st.button("Use selected model file"):
-                apply_model(path)
+                apply_model(path, preview)
     if active_model_available():
         st.success(f"Active model: {state.soil_mir_predict_model_input}")
         if st.button("Continue to Input Data"):
@@ -275,7 +281,9 @@ if section == "Input Data":
             )
     axis_mode = remember_widget(
         st, "selectbox", "OPUS wavenumber axis", key="predict_axis_mode",
-        options=(None, OPUS_NATIVE, OPUS_LEGACY),
+        options=(None,) if state.get("rc6_predict_saved_axis")
+        else (None, OPUS_NATIVE, OPUS_LEGACY),
+        disabled=bool(state.get("rc6_predict_saved_axis")),
         format_func={None: "Match saved model", OPUS_NATIVE: "Declared valid points (NPT)",
                      OPUS_LEGACY: "Legacy array length"}.get,
         help="Models saved before native-axis support use the legacy reader in automatic mode.",
@@ -310,7 +318,15 @@ else:
     spectra_dir, mode, reference_excel, reference_sheet = "", "External validation", "", ""
     axis_mode = crop_min = crop_max = None
 
-if section == "Compatibility":
+if state.get("rc6_predict_saved_axis"):
+    extrapolation_mode, max_extrapolation, automatic_limit = "Manual", 0.0, 0.0
+    limits = (extrapolation_mode, max_extrapolation, automatic_limit)
+    state.rc6_predict_limits = limits
+    axis_mode = None
+    if section == "Compatibility":
+        st.caption(f"General A uses the saved {state.rc6_predict_saved_axis} OPUS reader. "
+                   "Each input spectrum must cover the recorded model grid.")
+elif section == "Compatibility":
     extrapolation_mode = remember_widget(
         st, "radio", "Endpoint extrapolation mode", key="predict_extrapolation_mode",
         options=["Automatic", "Manual"], horizontal=True,

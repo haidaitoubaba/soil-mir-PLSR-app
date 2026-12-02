@@ -222,7 +222,7 @@ def inner_split_info(
     cfg: dict,
     seed: int,
 ) -> tuple[list, dict]:
-    if cfg["method"] == "logo":
+    if cfg["method"] == "logo" and not cfg.get("algorithm_version"):
         if not treatment_labels_complete(
             keys,
             labels,

@@ -32,7 +32,7 @@ class SpectralConfig:
     exclude_co2: bool = False
     co2_min: float = 2300.0
     co2_max: float = 2400.0
-    sg_window: int = 11
+    sg_window: int = 17
     sg_polyorder: int = 2
 
     def validate(self) -> None:
@@ -50,8 +50,8 @@ class SpectralConfig:
 class ValidationConfig:
     methods: tuple[str, ...] = ("kfold",)
     max_rank: int = 15
-    region_search_n_windows: int = 7
-    rmsecv_tolerance_pct: float = 5.0
+    region_search_n_windows: int = 10
+    rmsecv_tolerance_pct: float = 0.0
     random_seed: int = 42
 
     def validate(self) -> None:

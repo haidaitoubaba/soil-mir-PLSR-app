@@ -78,7 +78,7 @@ def _settings():
         "max_rank": 3,
         "region_search_n_windows": 2,
         "rmsecv_tolerance_pct": 5.0,
-        "sg_window": 7,
+        "sg_window": 9,
         "sg_polyorder": 2,
         "random_seed": 42,
         "internal_cv_folds": 3,
@@ -262,5 +262,5 @@ def test_preflight_reports_optional_group_toggle_and_actual_use():
     )
     assert (
         logo["Inner Group stratification used"]
-        == "Yes"
+        == "No"
     )

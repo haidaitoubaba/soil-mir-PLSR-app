@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import hashlib
 import json
+from collections import Counter
 import os
 import re
 import subprocess
@@ -13,6 +15,7 @@ from soil_mir.plotting import (
     residual_distribution_figure,
     residual_figure,
 )
+from soil_mir.general_a_settings import ALGORITHM_VERSION
 from soil_mir.regions import (
     build_tolerance_comparison,
 )
@@ -27,8 +30,29 @@ def safe_name(value: str) -> str:
         r"[^A-Za-z0-9._-]+",
         "_",
         str(value).strip(),
-    ).strip("_")
+    ).strip("_. ")
+    if cleaned.partition(".")[0].upper() in {
+        "CON", "NUL", "PRN", "AUX", *(f"COM{i}" for i in range(1, 10)),
+        *(f"LPT{i}" for i in range(1, 10)),
+    }:
+        cleaned = "_" + cleaned
     return cleaned or "result"
+
+
+def property_folders(properties):
+    """Assign distinct result directories even on case-insensitive filesystems."""
+    names = {name: safe_name(name) for name in properties}
+    counts = Counter(slug.casefold() for slug in names.values())
+    used = {slug.casefold() for slug in names.values()}
+    for name, slug in names.items():
+        if counts[slug.casefold()] > 1:
+            suffix = hashlib.sha256(name.encode("utf-8")).hexdigest()[:12]
+            candidate = f"{slug}_{suffix}"
+            while candidate.casefold() in used:
+                candidate += "_"
+            used.add(candidate.casefold())
+            names[name] = candidate
+    return names
 
 
 def create_run_directory(output_base: str | Path) -> Path:
@@ -156,6 +180,24 @@ def _export_validation_plots(
         plt.close(fig)
 
 
+def _general_a_sheets(writer, model):
+    for field, title in (("general_a_trials", "General A Candidates"),
+                         ("window_comparison", "Smoothing Comparison"),
+                         ("inner_fold_assignments", "Calibration Roster")):
+        table = model.get(field)
+        if isinstance(table, pd.DataFrame):
+            table.to_excel(writer, sheet_name=title, index=False)
+
+
+def _general_a_metadata(model):
+    fields = ("algorithm_version", "optimization_rank", "recommended_rank", "selected_rank",
+              "requested_max_rank", "effective_max_rank", "rank_limit_reason", "selected_sg_window",
+              "sg_windows", "response_transform", "response_transform_parameter", "fold_lambdas",
+              "scoring_scale", "scoring_unit", "smoothing_applicable", "grid_step_cm1",
+              "selected_regions_cm1")
+    return {key: model[key] for key in fields if key in model}
+
+
 def export_validation_result(
     result: dict,
     run_dir: str | Path,
@@ -163,7 +205,7 @@ def export_validation_result(
     run_dir = Path(run_dir)
     target = (
         run_dir
-        / safe_name(result["property"])
+        / result.get("property_folder", safe_name(result["property"]))
         / safe_name(result["method"])
     )
     target.mkdir(parents=True, exist_ok=True)
@@ -192,6 +234,7 @@ def export_validation_result(
         metadata_path,
         {
             **metadata,
+            **_general_a_metadata(result["final_model"]),
             "property": result["property"],
             "units": result["final_model"].get("units", ""),
             "validation_method": result["method"],
@@ -232,7 +275,8 @@ def export_validation_result(
     tolerance_comparison = result.get(
         "tolerance_comparison"
     )
-    if tolerance_comparison is None:
+    is_general_a = result["final_model"].get("algorithm_version") == ALGORITHM_VERSION
+    if not is_general_a and tolerance_comparison is None:
         tolerance_comparison = build_tolerance_comparison(
             result["final_search"],
             float(
@@ -265,16 +309,26 @@ def export_validation_result(
             sheet_name="Validation Predictions",
             index=False,
         )
-        result["assignments"].to_excel(
+        assignments = result["assignments"]
+        assignment_path = None
+        if is_general_a and len(assignments) > 100000:
+            assignment_path = target / "Split_Assignments.csv.gz"
+            assignments.to_csv(assignment_path, index=False)
+            assignments = assignments.loc[assignments["Set"] == "Validation"]
+        assignments.to_excel(
             writer,
             sheet_name="Split Assignments",
             index=False,
         )
-        result["optimization_results"].to_excel(
-            writer,
-            sheet_name="Optimization Results",
-            index=False,
-        )
+        outer_search = result["optimization_results"]
+        if is_general_a and len(outer_search) > 100000:
+            outer_search_path = target / "Outer_Rank_Paths.csv.gz"
+            outer_search.to_csv(outer_search_path, index=False)
+            if "Selected" in outer_search:
+                outer_search = outer_search.loc[outer_search["Selected"].eq(True)]
+            else:
+                outer_search = outer_search.iloc[:0]
+        outer_search.to_excel(writer, sheet_name="Optimization Results", index=False)
         result["final_search"].to_excel(
             writer,
             sheet_name="Final Calibration Search",
@@ -285,11 +339,10 @@ def export_validation_result(
             sheet_name="Final Model Selection",
             index=False,
         )
-        tolerance_comparison.to_excel(
-            writer,
-            sheet_name="Tolerance Comparison",
-            index=False,
-        )
+        if is_general_a:
+            _general_a_sheets(writer, result["final_model"])
+        else:
+            tolerance_comparison.to_excel(writer, sheet_name="Tolerance Comparison", index=False)
         region_windows.to_excel(
             writer,
             sheet_name="Region Windows",
@@ -307,6 +360,9 @@ def export_validation_result(
     )
 
     return {
+        **({"split_assignments": str(assignment_path)} if assignment_path else {}),
+        **({"outer_rank_paths": str(outer_search_path)}
+           if is_general_a and len(result["optimization_results"]) > 100000 else {}),
         "directory": str(target),
         "model": str(model_path),
         "workbook": str(workbook_path),

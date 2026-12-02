@@ -144,12 +144,19 @@ def load_saved_result(record: dict) -> dict:
             if "Optimization Results" in workbook.sheet_names
             else pd.DataFrame()
         )
+        general_a_tables = {key: workbook.parse(sheet) for key, sheet in (
+            ("general_a_trials", "General A Candidates"),
+            ("window_comparison", "Smoothing Comparison"),
+            ("inner_fold_assignments", "Calibration Roster")) if sheet in workbook.sheet_names}
         tolerance_comparison = (
             workbook.parse("Tolerance Comparison")
             if "Tolerance Comparison" in workbook.sheet_names
             else None
         )
 
+    if artifacts.get("split_assignments"):
+        assignments = pd.read_csv(artifacts["split_assignments"], keep_default_na=False,
+                                  dtype={"Sample Key": str, "Group": str})
     if final_selection.empty:
         raise ValueError(
             "Saved results workbook has no final model selection row."
@@ -176,7 +183,7 @@ def load_saved_result(record: dict) -> dict:
     config = _read_optional_json(
         artifacts.get("config")
     )
-    if tolerance_comparison is None:
+    if tolerance_comparison is None and not config.get("algorithm_version"):
         tolerance_comparison = build_tolerance_comparison(
             final_search,
             float(
@@ -210,6 +217,8 @@ def load_saved_result(record: dict) -> dict:
             record.get("elapsed_seconds", 0.0)
         ),
         "artifacts": dict(artifacts),
+        **general_a_tables,
+        "model_metadata": _read_optional_json(artifacts.get("metadata")),
         "loaded_from_history": True,
     }
 
@@ -297,6 +306,9 @@ def run_config_session_values(
         "region_search_n_windows": "soil_mir_region_windows",
         "rmsecv_tolerance_pct": "soil_mir_tolerance",
         "sg_window": "soil_mir_sg_window",
+        "sg_windows": "soil_mir_sg_windows",
+        "ks_sg_window": "soil_mir_ks_sg_window",
+        "ks_sg_polyorder": "soil_mir_ks_sg_polyorder",
         "sg_polyorder": "soil_mir_sg_polyorder",
         "preprocessing_methods": "soil_mir_preprocessing_methods",
         "random_seed": "soil_mir_random_seed",
@@ -343,6 +355,12 @@ def run_config_session_values(
     for source, target in mapping.items():
         if source in settings:
             values[target] = settings[source]
+    values.setdefault("soil_mir_sg_windows", [])
+    values["soil_mir_ks_axis_mode"] = (
+        config.get("ks_axis_mode") or config.get("opus_axis_mode") or "legacy_array_length"
+    )
+    values.setdefault("soil_mir_ks_sg_window", settings.get("sg_window", 11))
+    values.setdefault("soil_mir_ks_sg_polyorder", settings.get("sg_polyorder", 2))
     values.setdefault(
         "soil_mir_preprocessing_methods",
         list(LEGACY_PREPROCESSING_NAMES),
@@ -539,9 +557,12 @@ def list_saved_models(
                 f"{run_id} | "
                 f"{property_name} | "
                 f"{validation_method_label(method)} | "
-                f"final-only refit "
-                f"{float(tolerance):g}%"
+                f"final-only refit"
             )
+            if tolerance is not None:
+                label += f" {float(tolerance):g}%"
+            elif record.get("refit_saved_rank") is not None:
+                label += f" | {model_path.parent.name}"
             if rank is not None:
                 label += (
                     f" | rank {rank}"
@@ -565,7 +586,7 @@ def list_saved_models(
                         "final_only_refit"
                     ),
                     "refit_tolerance_pct": (
-                        float(tolerance)
+                        float(tolerance) if tolerance is not None else None
                     ),
                     "source_validation_tolerance_pct": (
                         record.get(

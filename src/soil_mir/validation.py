@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import hashlib
 import time
 from contextlib import nullcontext
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -14,6 +16,7 @@ from sklearn.model_selection import (
     StratifiedShuffleSplit,
 )
 from threadpoolctl import threadpool_limits
+from soil_mir.general_a_settings import ALGORITHM_VERSION, split_design_config
 
 from soil_mir.metrics import (
     grouped_average_frame,
@@ -24,7 +27,7 @@ from soil_mir.modeling import (
     predict_model_bundle,
 )
 from soil_mir.preprocessing import snv, spectral_derivative
-from soil_mir.regions import prepare_region_config, select_region
+from soil_mir.regions import select_region
 from soil_mir.splits import (
     check_splits,
     grouped_splits,
@@ -85,6 +88,8 @@ def kennard_stone_split(
     representation = means
 
     if mode == "derivative_snv":
+        cfg = dict(cfg, sg_window=cfg.get("ks_sg_window", cfg["sg_window"]),
+                   sg_polyorder=cfg.get("ks_sg_polyorder", cfg["sg_polyorder"]))
         representation = snv(
             spectral_derivative(means, cfg)
         )
@@ -187,6 +192,8 @@ def kennard_stone_split(
             "Kennard-Stone farthest-pair then maximin"
         ),
         "representation": mode,
+        "derivative_window": cfg.get("sg_window") if mode == "derivative_snv" else None,
+        "derivative_polyorder": cfg.get("sg_polyorder") if mode == "derivative_snv" else None,
         "distance": "Euclidean; no wavelength autoscaling",
         "pca_variance": (
             float(cfg["ks_pca_variance"])
@@ -400,11 +407,7 @@ def outer_splits(
             method == "logo"
         )
     elif method == "kennard_stone":
-        _, split_cfg = select_region(
-            X,
-            cfg,
-            "Full range",
-        )
+        split_cfg = (select_region(X, cfg, "Full range")[1] if "_regions" in cfg else cfg)
         train_mask, test_mask, _, ks_info = (
             kennard_stone_split(
                 X,
@@ -437,13 +440,18 @@ def outer_splits(
 
     inner_infos = []
     for number, (train, _) in enumerate(splits):
-        _, inner_info = inner_split_info(
+        inner_splits, inner_info = inner_split_info(
             keys[train],
             labels[train],
             cfg,
             seed + number,
         )
         inner_infos.append(inner_info)
+        if "_inner_designs" in cfg:
+            ids = np.zeros(len(train), dtype=np.int32)
+            for fold, (_, hold) in enumerate(inner_splits, 1):
+                ids[hold] = fold
+            cfg["_inner_designs"].append((ids, inner_info))
 
     info["inner_splitters"] = sorted(
         {
@@ -478,11 +486,40 @@ def run_outer_fold(
 ) -> dict:
     started = time.time()
     train, test = split
+    directory = None
+    compact = cfg.get("_compact_folds", False)
+    if cfg.get("_fold_archive_dir"):
+        from soil_mir.services.fold_archive import read_fold
+
+        directory = Path(cfg["_fold_archive_dir"]) / f"Split_{number:04}"
+        digest = hashlib.sha256(cfg["_fold_fingerprint"].encode("utf-8"))
+        members = [np.arange(len(X))[train], np.arange(len(X))[test]]
+        if cfg.get("_inner_designs"):
+            members.append(cfg["_inner_designs"][number - 1][0])
+        elif "_inner_fold_ids" in cfg:
+            members.append(np.asarray(cfg["_inner_fold_ids"])[train])
+        for member in members:
+            ordered = np.asarray(member, dtype="<i8")
+            digest.update(len(ordered).to_bytes(8, "little"))
+            digest.update(ordered.tobytes())
+        fold_id = digest.hexdigest()
+        previous = read_fold(directory, fold_id, compact)
+        if previous is not None:
+            return previous
     local = {
         **cfg,
         "random_seed": cfg["random_seed"] + number - 1,
         "model_role": "calibration_subset",
     }
+    for field in ("_scan_names", "_raw_spectra", "_inner_fold_ids"):
+        if field in cfg:
+            local[field] = tuple(cfg[field][i] for i in np.arange(len(X))[train])
+    local.pop("saved_rank", None)
+    if cfg.get("_inner_designs"):
+        local["_inner_fold_ids"], local["_inner_split_info"] = cfg["_inner_designs"][number - 1]
+    if directory is not None:
+        local["_candidate_cache_dir"] = directory.parent / "Candidate_Checkpoints" / directory.name
+        local["_fold_fingerprint"] = fold_id
 
     model, selected, removed, _ = (
         fit_calibration_model(
@@ -495,11 +532,25 @@ def run_outer_fold(
         )
     )
 
-    predicted_rows = predict_model_bundle(
-        model,
-        X[test],
-        axis,
-    )
+    if model.get("algorithm_version") == ALGORITHM_VERSION:
+        from soil_mir.quant2_training import predict_method_scale
+        from soil_mir.transforms import back_transform
+
+        rows = ([cfg["_raw_spectra"][i] for i in np.arange(len(X))[test]]
+                if "_raw_spectra" in cfg else [(row, axis) for row in X[test]])
+        z = predict_method_scale(model, rows)
+        predicted_rows = back_transform(z, model["response_transform"],
+                                        model["response_transform_parameter"])
+    else:
+        predicted_rows = predict_model_bundle(model, X[test], axis)
+        z = None
+    invalid = ~np.isfinite(predicted_rows)
+    if invalid.any():
+        indices = np.arange(len(X))[test][invalid]
+        names = cfg.get("_scan_names", keys)
+        bad = ", ".join(str(names[i]) for i in indices)
+        raise ValueError(f"Outer split {number} produced non-finite predictions after "
+                         f"the inverse response transform for: {bad}")
     prediction = grouped_average_frame(
         y[test],
         predicted_rows,
@@ -538,12 +589,10 @@ def run_outer_fold(
         train_keys,
         model["removed_sample_ids"],
     )
-    inner_info = inner_split_info(
-        train_keys[keep],
-        train_labels[keep],
-        local,
-        local["random_seed"],
-    )[1]
+    inner_info = local.get("_inner_split_info")
+    if inner_info is None or not keep.all():
+        inner_info = inner_split_info(train_keys[keep], train_labels[keep], local,
+                                      local["random_seed"])[1]
 
     record = {
         "Outer Split": number,
@@ -556,6 +605,10 @@ def run_outer_fold(
         "Region": selected["Region"],
         "Preprocessing": selected["Preprocessing"],
         "Rank": selected["Rank"],
+        "Calibration recommended rank": model.get("recommended_rank", selected["Rank"]),
+        "Smoothing points": model.get("selected_sg_window"),
+        "Algorithm": model.get("algorithm_version", ""),
+        "Internal scoring scale": model.get("scoring_scale", ""),
         "Internal RMSECV": selected["RMSECV"],
         "Removed Samples": "; ".join(
             map(str, removed)
@@ -597,7 +650,7 @@ def run_outer_fold(
         holdout_metrics=metrics,
     )
 
-    return {
+    result = {
         "record": record,
         "predictions": prediction,
         "search": search,
@@ -607,6 +660,19 @@ def run_outer_fold(
             else None
         ),
     }
+    if directory is not None:
+        from soil_mir.services.fold_archive import write_fold
+
+        indices = np.arange(len(X))[test]
+        scans = pd.DataFrame({"Filename": [cfg["_scan_names"][i] for i in indices]
+                              if "_scan_names" in cfg else indices,
+                              "Sample Key": keys[test], "Measured": y[test],
+                              "Method-scale prediction": z, "Predicted": predicted_rows})
+        selected_rows = write_fold(directory, fold_id, result, model, scans)
+        if compact:
+            result["search"] = selected_rows
+        result["archive"] = str(directory)
+    return result
 
 
 def summarize_validation(
@@ -899,11 +965,9 @@ def run_validation(
     _raise_if_cancelled(
         cancel_event
     )
-    if "_regions" not in cfg:
-        cfg = prepare_region_config(
-            cfg,
-            axis,
-        )
+    cfg = split_design_config(dict(cfg, algorithm_version=ALGORITHM_VERSION), axis)
+    if "_inner_fold_ids" not in cfg:
+        cfg["_inner_designs"] = []
 
     splits, split_info = outer_splits(
         X,
@@ -911,8 +975,16 @@ def run_validation(
         labels,
         cfg,
     )
+    cfg["_compact_folds"] = len(splits) > 50 and bool(cfg.get("_fold_archive_dir"))
+    if cfg["method"] == "kennard_stone":
+        split_info.update(
+            ks_axis_mode=cfg.get("ks_axis_mode", cfg.get("opus_axis_mode")),
+            ks_wavenumbers_cm1=np.asarray(axis).tolist(),
+            ks_input_sha256=hashlib.sha256(np.asarray(X, dtype="<f8").tobytes()).hexdigest(),
+        )
 
     assignments = []
+    labels_by_sample = dict(zip(keys, labels))
     for number, (train, test) in enumerate(
         splits,
         1,
@@ -921,21 +993,11 @@ def run_validation(
             ("Calibration", train),
             ("Validation", test),
         ):
-            for key in np.unique(keys[indices]):
-                assignments.append(
-                    {
-                        "Outer Split": number,
-                        "Sample Key": key,
-                        "Set": set_name,
-                        "Group": str(
-                            labels[
-                                np.flatnonzero(
-                                    keys == key
-                                )[0]
-                            ]
-                        ),
-                    }
-                )
+            sample_keys = np.unique(keys[indices])
+            assignments.append(pd.DataFrame({
+                "Outer Split": number, "Sample Key": sample_keys, "Set": set_name,
+                "Group": [str(labels_by_sample[key]) for key in sample_keys],
+            }))
 
     total_steps = len(splits) + 1
     outer_n_jobs, inner_thread_limit = (
@@ -970,6 +1032,10 @@ def run_validation(
             **cfg,
             "model_role": "final_all_samples",
         }
+        if cfg.get("_fold_archive_dir"):
+            final_cfg["_candidate_cache_dir"] = (
+                Path(cfg["_fold_archive_dir"]) / "Candidate_Checkpoints" / "Final"
+            )
         if progress_callback is not None:
             progress_callback(
                 len(splits),
@@ -1042,9 +1108,7 @@ def run_validation(
         "summary": summary,
         "folds": folds,
         "predictions": predictions,
-        "assignments": pd.DataFrame(
-            assignments
-        ),
+        "assignments": pd.concat(assignments, ignore_index=True),
         "optimization_results": pd.concat(
             [
                 result["search"]

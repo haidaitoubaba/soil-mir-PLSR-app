@@ -44,6 +44,9 @@ def source_identity(spectra, reference, output):
 
 section = section_navigation("data")
 if section == "Input Data":
+    from soil_mir.ui_archive import archive_input
+
+    archive_input()
     pending = st.session_state.pop("cleanup_pending_handoff", None)
     if pending is not None:
         reset_remembered("soil_mir_spectra_input", str(pending.spectra))
