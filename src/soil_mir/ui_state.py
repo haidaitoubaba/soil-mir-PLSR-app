@@ -3,6 +3,7 @@ from copy import deepcopy
 
 import streamlit as st
 
+from soil_mir.services import local_paths
 from soil_mir.ui_navigation import ICONS, section_key, tile_button
 
 
@@ -53,7 +54,28 @@ def section_navigation(page):
     return current
 
 
-def remember_widget(container, kind, label, *, key, **kwargs):
+def browse_button(container, *, key, kind, prompt):
+    if container.button("Browse…", key=key, use_container_width=True):
+        try:
+            return local_paths.choose_local_path(kind, prompt=prompt)
+        except (OSError, RuntimeError) as exc:
+            st.warning(str(exc))
+    return None
+
+
+def show_effective_windows(methods, requested_windows):
+    from soil_mir.general_a_settings import SMOOTHING_WINDOWS, effective_window_groups
+
+    for requested in dict.fromkeys(requested_windows):
+        if requested not in SMOOTHING_WINDOWS:
+            continue
+        for actual, names in effective_window_groups(methods, requested).items():
+            if actual != requested:
+                st.caption(f"Global setting {requested} points · {actual}-point derivative "
+                           f"window for {', '.join(names)}.")
+
+
+def remember_widget(container, kind, label, *, key, on_change=None, **kwargs):
     """Preserve an ordinary input when its widget is absent on a later rerun.
 
     Business values have independent keys. Call only for user-editable values,
@@ -74,6 +96,8 @@ def remember_widget(container, kind, label, *, key, **kwargs):
             state[widget] = value
     def commit_value():
         state[saved] = deepcopy(state[widget])
+        if on_change is not None:
+            on_change()
 
     result = getattr(container, kind)(label, key=widget, on_change=commit_value, **kwargs)
     state[saved] = deepcopy(result)

@@ -179,7 +179,7 @@ def _choose_macos_path(kind: str, prompt: str) -> Path | None:
         check=False,
     )
     if completed.returncode != 0:
-        if "User canceled" in completed.stderr:
+        if "(-128)" in completed.stderr or "User canceled" in completed.stderr:
             return None
         raise RuntimeError(
             "macOS path chooser failed: "

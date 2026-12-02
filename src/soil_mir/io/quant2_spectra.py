@@ -10,6 +10,7 @@ import pandas as pd
 
 from soil_mir.io.opus import list_opus_files, read_opus_spectrum, validate_wavenumbers
 from soil_mir.quant2 import derivative
+from soil_mir.quant2_recipes import RECIPE_VERSION
 
 
 def read_absorbance(path):
@@ -44,22 +45,40 @@ def _quadratic(values, pos):
             + values[..., center + 1] * (d * (d + 1) / 2))
 
 
-def acquisition_matrix(matrix, source, target, window=None):
-    """Align a batch from one acquisition axis, retaining measured derivative edges."""
+def _filter_specs(orders, window):
+    return {key: key if isinstance(key, tuple) else (key, window) for key in orders}
+
+
+def acquisition_bases(matrix, source, target, window, orders, *, recipe_version=RECIPE_VERSION):
+    """Filter full acquisitions before an aligned cut, or the full grid after resampling."""
     pos = _positions(source, target)
     segment = _aligned_slice(pos)
+    specs = _filter_specs(orders, window)
     if segment is not None:
         aligned = matrix[:, segment]
-        dx = None if window is None else derivative(matrix, source, window)[:, segment]
+        bases = {key: derivative(matrix, source, width, order,
+                                 recipe_version=recipe_version)[:, segment]
+                 for key, (order, width) in specs.items()}
     else:
         aligned = _quadratic(matrix, pos)
-        dx = None if window is None else derivative(aligned, target, window)
-    return aligned, dx
+        bases = {key: derivative(aligned, target, width, order, recipe_version=recipe_version)
+                 for key, (order, width) in specs.items()}
+    return aligned, bases
 
 
-def acquisition_values(values, source, target, window):
-    aligned, dx = acquisition_matrix(np.asarray(values)[None, :], source, target, window)
-    return aligned[0], dx[0]
+def acquisition_matrix(matrix, source, target, window=None, *, order=1,
+                       recipe_version=RECIPE_VERSION):
+    orders = () if window is None else (order,)
+    aligned, bases = acquisition_bases(matrix, source, target, window, orders,
+                                      recipe_version=recipe_version)
+    return aligned, bases.get(order)
+
+
+def acquisition_values(values, source, target, window, *, order=1):
+    aligned, dx = acquisition_matrix(
+        np.asarray(values)[None, :], source, target, window, order=order
+    )
+    return aligned[0], None if dx is None else dx[0]
 
 
 def uniform_axis(axis):
@@ -104,23 +123,28 @@ def acquisition_batches(rows):
             in batches.values()]
 
 
-def prepare_batches(batches, target, window=None):
+def prepare_bases(batches, target, window, orders):
     size = sum(len(indices) for _, indices, _ in batches)
     aligned = np.empty((size, len(target)))
-    dx = np.empty_like(aligned) if window is not None else None
+    prepared = {order: np.empty_like(aligned) for order in orders}
     for source, indices, matrix in batches:
-        values, deriv = acquisition_matrix(matrix, source, target, window)
+        values, filtered = acquisition_bases(matrix, source, target, window, prepared)
         aligned[indices] = values
-        if dx is not None:
-            dx[indices] = deriv
-    return aligned, dx
+        for order, values in filtered.items():
+            prepared[order][indices] = values
+    return aligned, prepared
+
+
+def prepare_batches(batches, target, window=None, *, order=1):
+    aligned, bases = prepare_bases(batches, target, window, () if window is None else (order,))
+    return aligned, bases.get(order)
 
 
 def _fingerprint(values):
     return hashlib.blake2b(np.asarray(values, dtype="<f4").tobytes(), digest_size=16).digest()
 
 
-def archived_acquisition_derivative(model, folder, *, aliases=None):
+def archived_acquisition_bases(model, folder, orders, *, aliases=None):
     """Recover channels outside the embedded grid only from matching acquisition data.
 
     Original files on a different grid were resampled before differentiation. For
@@ -141,8 +165,9 @@ def archived_acquisition_derivative(model, folder, *, aliases=None):
     checked = {}
     matched = {}
     source_names = {}
-    half = model.smoothing // 2
-    base = derivative(model.spectra, model.axis, model.smoothing)
+    specs = _filter_specs(orders, model.smoothing)
+    bases = {key: derivative(model.spectra, model.axis, width, order)
+             for key, (order, width) in specs.items()}
     def inspect(path):
         values, axis = read_absorbance(path)
         try:
@@ -161,9 +186,15 @@ def archived_acquisition_derivative(model, folder, *, aliases=None):
         key = _fingerprint(values[segment])
         checked[path] = key
         if key in keys:
-            dx = derivative(values[None, :], axis, model.smoothing)[0, segment]
-            edges = np.r_[dx[:half], dx[-half:]]
-            if key in matched and not np.allclose(matched[key], edges, atol=1e-10, rtol=1e-7):
+            edges = {}
+            for key_spec, (order, width) in specs.items():
+                half = width // 2
+                filtered = derivative(values[None, :], axis, width, order)[0, segment]
+                edges[key_spec] = np.r_[filtered[:half], filtered[-half:]]
+            if key in matched and any(
+                not np.allclose(matched[key][order], edge, atol=1e-10, rtol=1e-7)
+                for order, edge in edges.items()
+            ):
                 raise ValueError(f"Ambiguous acquisition data outside the saved grid: {path.name}")
             matched[key] = edges
             source_names.setdefault(key, path.name)
@@ -181,8 +212,9 @@ def archived_acquisition_derivative(model, folder, *, aliases=None):
     for i, (name, key) in enumerate(zip(model.filenames, expected)):
         path = by_name.get(name.casefold())
         if key in matched:
-            edges = matched[key]
-            base[i, :half], base[i, -half:] = edges[:half], edges[half:]
+            for key_spec, edges in matched[key].items():
+                half = specs[key_spec][1] // 2
+                bases[key_spec][i, :half], bases[key_spec][i, -half:] = edges[:half], edges[half:]
             same += 1
             renamed += checked.get(path) != key
             if aliases is not None and checked.get(path) != key:
@@ -191,8 +223,13 @@ def archived_acquisition_derivative(model, folder, *, aliases=None):
             resampled += 1
         else:
             raise ValueError(f"Cannot verify the acquisition grid for {name}.")
-    return base, {"Aligned acquisition rows": same, "Embedded resampled rows": resampled,
+    return bases, {"Aligned acquisition rows": same, "Embedded resampled rows": resampled,
                   "Rows matched by spectrum under another name": renamed}
+
+
+def archived_acquisition_derivative(model, folder, *, aliases=None, order=1):
+    bases, audit = archived_acquisition_bases(model, folder, (order,), aliases=aliases)
+    return bases[order], audit
 
 
 @dataclass
@@ -216,7 +253,7 @@ class Roster:
         return "RMSEP" if self.test_set else "RMSECV"
 
 
-def read_roster(csv, folder, component, window):
+def read_roster(csv, folder, component, window, *, orders=None):
     frame = pd.read_csv(csv, dtype={"Filename": str, "Source filename": str, "Group": str},
                         keep_default_na=False)
     required = {"Filename", "Role", "Group", "Reference"}
@@ -244,11 +281,14 @@ def read_roster(csv, folder, component, window):
     raw = [read_absorbance(Path(folder) / name) for name in source_names]
     axis = common_calibration_axis([a for (_, a), role in zip(raw, roles) if role == 0])
     values = np.full((len(raw), len(axis)), np.nan)
-    dx = np.full_like(values, np.nan)
+    prepared = {k: np.full_like(values, np.nan) for k in ((1,) if orders is None else orders)}
     for i, ((x, a), role) in enumerate(zip(raw, roles)):
         if role == 2 and (a[0] < axis[0] or a[-1] > axis[-1]):
             continue
-        values[i], dx[i] = acquisition_values(x, a, axis, window)
+        aligned, filtered = acquisition_bases(x[None, :], a, axis, window, prepared)
+        values[i] = aligned[0]
+        for order, result in filtered.items():
+            prepared[order][i] = result[0]
     model = Roster(component.strip(), names, roles, groups, ref, axis, values, window,
                    bool((roles == 1).any()))
-    return model, dx
+    return model, prepared[1] if orders is None else prepared

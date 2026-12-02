@@ -64,7 +64,8 @@ def test_mac_release_bundle_preserves_launcher_permission_after_extract(tmp_path
 
     launcher = extract_dir / bundle_root / "run_app.command"
     assert launcher.exists()
-    assert stat.S_IMODE(launcher.stat().st_mode) == 0o755
+    if os.name == "posix":
+        assert stat.S_IMODE(launcher.stat().st_mode) == 0o755
 
 
 def test_final_release_tag_uses_clean_artifact_name(tmp_path: Path) -> None:
@@ -263,12 +264,14 @@ def test_release_timestamp_and_reproducibility(tmp_path: Path, platform: str) ->
             assert all(member.mtime == timestamp for member in handle.getmembers())
             assert any(member.isdir() for member in handle.getmembers())
             root = handle.getmembers()[0].name
+            assert handle.getmember(f"{root}/run_app.command").mode == 0o755
             handle.extractall(extracted)
         assert int((extracted / root).stat().st_mtime) == timestamp
         assert int((extracted / root / "app").stat().st_mtime) == timestamp
         launcher = extracted / root / "run_app.command"
         assert int(launcher.stat().st_mtime) == timestamp
-        assert stat.S_IMODE(launcher.stat().st_mode) == 0o755
+        if os.name == "posix":
+            assert stat.S_IMODE(launcher.stat().st_mode) == 0o755
     else:
         expected = datetime.fromtimestamp(timestamp, timezone.utc).timetuple()[:5] + (0,)
         with zipfile.ZipFile(archive) as handle:

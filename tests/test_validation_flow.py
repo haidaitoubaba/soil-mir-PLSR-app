@@ -4,6 +4,7 @@ import numpy as np
 import pytest
 
 from soil_mir.regions import prepare_region_config
+from soil_mir.general_a_settings import ALGORITHM_VERSION
 from soil_mir.services.calibration import (
     CalibrationDataset,
     refit_final_model_only,
@@ -655,7 +656,7 @@ def test_final_only_refit_saves_chosen_rank_without_outer_validation():
 
     assert refit["refit_saved_rank"] == 2
     assert refit["final_model"]["selected_rank"] == 2
-    assert refit["config"]["algorithm_version"] == "quant2-general-a-v1"
+    assert refit["config"]["algorithm_version"] == ALGORITHM_VERSION
     assert "rmsecv_tolerance_pct" not in refit["config"]
     assert refit["outer_validation_rerun"] is False
     assert refit[

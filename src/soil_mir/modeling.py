@@ -19,7 +19,8 @@ from soil_mir.preprocessing import (
     spectral_preprocessing_base,
     transform_preprocessor,
 )
-from soil_mir.quant2_training import ALGORITHM_VERSION, fit_general_a, predict_method_scale
+from soil_mir.general_a_settings import is_general_a_version, require_selectable
+from soil_mir.quant2_training import fit_general_a, predict_method_scale
 from soil_mir.regions import (
     choose_with_tolerance,
     region_metadata,
@@ -449,6 +450,10 @@ def fit_calibration_model(
     cfg: dict,
     group_labels: np.ndarray,
 ) -> tuple[dict, dict, list, pd.DataFrame]:
+    methods = list(cfg.get("preprocessing_methods") or ())
+    if cfg.get("fixed_preprocessing") is not None:
+        methods.append(cfg["fixed_preprocessing"])
+    require_selectable(methods)
     return fit_general_a(X, y_original, groups, wavenumbers, cfg, group_labels)
 
 
@@ -459,7 +464,7 @@ def predict_model_bundle(
 ) -> np.ndarray:
     X = np.asarray(X, dtype=float)
     source = validate_wavenumbers(source_wavenumbers)
-    if bundle.get("algorithm_version") == ALGORITHM_VERSION:
+    if is_general_a_version(bundle.get("algorithm_version")):
         if X.ndim != 2 or X.shape[1] != len(source):
             raise ValueError("External matrix must match its source axis.")
         predicted = predict_method_scale(bundle, ((row, source) for row in X))

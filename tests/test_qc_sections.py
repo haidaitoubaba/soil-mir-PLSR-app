@@ -19,6 +19,69 @@ def section(app, value):
     assert not app.exception
 
 
+def test_qc_output_and_single_export_have_independent_destinations(tmp_path, monkeypatch):
+    import csv
+    from soil_mir.services import local_paths
+
+    sources = [tmp_path / parent / "scans" for parent in ("first", "second")]
+    for source in sources:
+        source.mkdir(parents=True)
+        axis = np.linspace(500, 4100, 341)
+        for rep in (1, 2, 3):
+            np.savetxt(source / f"S_{rep}.csv", np.c_[axis, 1 + np.sin(axis / 100)],
+                       delimiter=",", header="wavenumber_cm_1,absorbance", comments="")
+    custom = tmp_path / "QC 文件夹"
+    once = tmp_path / "one export"
+    blocked = tmp_path / "existing file"
+    blocked.write_text("keep", encoding="utf-8")
+    selections = iter([None, custom, blocked, once])
+    monkeypatch.setattr(local_paths, "choose_local_path", lambda *a, **kw: next(selections))
+    app = AppTest.from_file(PAGE, default_timeout=60).run()
+    def output_value():
+        return app.text_input(key="_rc6_value_qc_output").value
+
+    for source in sources:
+        app.text_input(key="_rc6_value_qc_dir").set_value(str(source)).run()
+        assert output_value() == str(source.parent / "Spectral_QC")
+    app.button(key="qc_browse_output").click().run()
+    assert output_value() == str(sources[1].parent / "Spectral_QC")
+    app.button(key="qc_browse_output").click().run()
+    app.text_input(key="_rc6_value_qc_dir").set_value(str(sources[0])).run()
+    assert output_value() == str(custom)
+    app.button(key="qc_default_output").click().run()
+    assert output_value() == str(sources[0].parent / "Spectral_QC")
+    app.text_input(key="_rc6_value_qc_output").set_value(str(custom)).run()
+    button(app, "Run QC").click().run()
+    assert not app.exception
+    name = "S_2.csv"
+    original = (sources[0] / name).read_bytes()
+    decisions = {name: {"decision": "Rescan required", "reason": "rescan this acquisition"}}
+    app.session_state["qc_reviews"] = decisions
+    section(app, "Export")
+    app.multiselect(key="_rc6_value_qc_export_choices").set_value(["Rescan required"]).run()
+    assert any("1 spectrum selected" in item.value for item in app.markdown)
+    app.button(key="qc_browse_export").click().run()
+    button(app, "Export selected spectra").click().run()
+    assert app.error and app.session_state["qc_export_parent"] == str(blocked)
+    app.button(key="qc_browse_export").click().run()
+    assert not once.exists()
+    button(app, "Export selected spectra").click().run()
+    assert not app.exception
+    first = Path(app.session_state["qc_export_folder"])
+    assert first.parent == once
+    assert [path.name for path in first.rglob("S_*.csv")] == [name]
+    with (first / "Exported_Spectra.csv").open(encoding="utf-8-sig", newline="") as handle:
+        rows = list(csv.DictReader(handle))
+    assert [(row["File Name"], row["Decision"]) for row in rows] == [(name, "Rescan required")]
+    assert (first / rows[0]["Relative path"]).read_bytes() == original
+    assert (sources[0] / name).read_bytes() == original
+    button(app, "Export selected spectra").click().run()
+    assert not app.exception
+    assert Path(app.session_state["qc_export_folder"]).parent == custom
+    assert app.session_state["rc6_value_qc_output"] == str(custom)
+    assert app.session_state["qc_reviews"] == decisions
+
+
 def test_qc_sections_keep_batch_review_and_filter(tmp_path, monkeypatch):
     names = [f"S1_{i}.0" for i in (1, 2, 3)]
     for name in names:

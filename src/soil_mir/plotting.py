@@ -1,6 +1,17 @@
 from __future__ import annotations
 
 import numpy as np
+import pandas as pd
+
+
+def selected_rank_path(search, settings):
+    """Return the successful ranks for the saved candidate, including window-free recipes."""
+    selected = search["Status"].eq("Success")
+    for field in ("Region", "Preprocessing", "Smoothing points", "Trial", "Phase"):
+        if field in search and field in settings:
+            value = settings[field]
+            selected &= search[field].isna() if pd.isna(value) else search[field].eq(value)
+    return search.loc[selected, ["Rank", "RMSECV"]].sort_values("Rank")
 
 
 def measured_vs_predicted_figure(

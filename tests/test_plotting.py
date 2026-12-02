@@ -1,11 +1,26 @@
 import numpy as np
+import pandas as pd
 import pytest
 
 from soil_mir.plotting import (
     measured_vs_predicted_figure,
     residual_distribution_figure,
     residual_figure,
+    selected_rank_path,
 )
+
+
+@pytest.mark.parametrize("name, window, trial", [("SNV", None, 1), ("1st Derivative", 9, 2)])
+def test_selected_rank_curve_handles_windowed_and_unfiltered_winners(name, window, trial):
+    data = pd.DataFrame([
+        (method, points, candidate, rank, 0.1 * rank, "Success")
+        for method, points, candidate in (("SNV", None, 1), ("1st Derivative", 9, 2),
+                                          ("1st Derivative", 17, 3))
+        for rank in (2, 1)
+    ], columns=["Preprocessing", "Smoothing points", "Trial", "Rank", "RMSECV", "Status"])
+    path = selected_rank_path(data, {"Preprocessing": name, "Smoothing points": window,
+                                     "Trial": trial})
+    assert path.Rank.tolist() == [1, 2] and path.RMSECV.tolist() == [0.1, 0.2]
 
 
 def test_measured_vs_predicted_plot_has_one_to_one_line_and_equal_limits():

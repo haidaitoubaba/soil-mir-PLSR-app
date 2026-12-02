@@ -1,8 +1,10 @@
 import numpy as np
+import pytest
 
 from soil_mir.services.calibration import (
     CalibrationDataset,
     preflight_validation_methods,
+    refit_final_model_only,
 )
 
 
@@ -91,6 +93,27 @@ def _settings():
         "wn_min": 600.0,
         "wn_max": 4000.0,
     }
+
+
+def test_manual_refit_checks_the_window_used_by_the_fixed_recipe():
+    settings = dict(_settings(), preprocessing_methods=["Raw Spectra"], sg_window=11)
+    dataset = _dataset()
+    check = preflight_validation_methods(dataset, methods=["kfold"], **settings)
+    assert check.iloc[0]["SG spans on final grid (cm⁻¹)"] == "Not applicable"
+    with pytest.raises(ValueError, match="Replace smoothing window 11"):
+        refit_final_model_only(dataset, method="kfold", fixed_preprocessing="2nd Deriv + SNV",
+                               **settings)
+
+
+def test_preflight_lists_physical_spans_for_each_effective_window():
+    dataset = _dataset()
+    settings = dict(_settings(), preprocessing_methods=["1st Derivative", "2nd Deriv + SNV"],
+                    sg_window=5, sg_windows=[9])
+    frame = preflight_validation_methods(dataset, methods=["kfold"], **settings)
+    delta = abs(dataset.wavenumbers[1] - dataset.wavenumbers[0])
+    assert frame.iloc[0]["SG spans on final grid (cm⁻¹)"] == (
+        f"5 pt · {4 * delta:.3f}, 9 pt (requested 5, 9) · {8 * delta:.3f}"
+    )
 
 
 def test_preflight_accepts_feasible_methods():

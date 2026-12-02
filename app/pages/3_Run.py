@@ -8,7 +8,8 @@ import streamlit as st
 
 from soil_mir.io.opus import OPUS_LEGACY, OPUS_NATIVE
 from soil_mir.io.scan_sources import scan_inventory
-from soil_mir.ui_state import request_section, section_navigation
+from soil_mir.ui_qc_source import current_frozen_path
+from soil_mir.ui_state import browse_button, request_section, section_navigation
 from soil_mir.preprocessing import LEGACY_PREPROCESSING_NAMES
 from soil_mir.reporting import (
     read_run_manifest,
@@ -477,8 +478,11 @@ if resume_run_dir_text:
             resume_run_dir_text
         )
         saved_config = load_run_config(resume_run_dir_text)
-        from soil_mir.general_a_settings import ALGORITHM_VERSION
+        from soil_mir.general_a_settings import ALGORITHM_VERSION, is_general_a_version
         if saved_config.get("algorithm_version") != ALGORITHM_VERSION:
+            if is_general_a_version(saved_config.get("algorithm_version")):
+                raise ValueError("Resume this run with its original App version, or start a new "
+                                 "run in this version using its saved settings.")
             raise ValueError("Open this historical run in Results or use its configuration "
                              "for a new General A run.")
         opus_axis_mode = saved_config.get("opus_axis_mode", OPUS_LEGACY)
@@ -493,8 +497,7 @@ if resume_run_dir_text:
             "soil_mir_resume_run_dir",
             None,
         )
-        resume_run_dir_text = ""
-        qc_manifest = None
+        st.stop()
     else:
         pending = pending_run_keys(
             resume_manifest
@@ -512,6 +515,15 @@ if resume_run_dir_text:
 else:
     qc_path = st.session_state.get("soil_mir_qc_manifest_path", "")
     if section == "Preflight":
+        current = current_frozen_path(st.session_state, st.session_state["soil_mir_spectra_dir"])
+        if current and st.button("Use current frozen selection", key="use_current_qc_manifest",
+                                 help=str(current)):
+            qc_path = str(current)
+        text_col, browse_col = st.columns([5, 1], vertical_alignment="bottom")
+        chosen = browse_button(browse_col, key="run_browse_qc_manifest", kind="file",
+                               prompt="Choose the frozen QC manifest (.json)")
+        if chosen is not None:
+            qc_path = str(chosen)
         widget_key = "_rc6_run_qc_manifest"
         if st.session_state.get(widget_key) != qc_path:
             st.session_state[widget_key] = qc_path
@@ -519,7 +531,7 @@ else:
         def store_qc_path():
             st.session_state.soil_mir_qc_manifest_path = st.session_state[widget_key]
 
-        qc_path = st.text_input(
+        qc_path = text_col.text_input(
             "Optional frozen QC manifest (JSON path)", key=widget_key,
             on_change=store_qc_path,
             help="Leave blank to run the original PLSR workflow without QC filtering.",
@@ -531,8 +543,6 @@ else:
         except Exception as exc:
             st.error(f"Cannot read QC manifest: {exc}")
             st.stop()
-    if st.session_state.get("qc_frozen") and not qc_path.strip():
-        st.caption("A frozen selection exists on Spectral QC; copy its path here to opt in.")
 if qc_manifest:
     try:
         if opus_axis_mode != OPUS_NATIVE:

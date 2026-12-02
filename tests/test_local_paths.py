@@ -153,8 +153,9 @@ def test_macos_native_picker_returns_selected_path(
     assert selected == Path("/tmp/soil spectra")
 
 
+@pytest.mark.parametrize("message", ["User canceled. (-128)", "用户已取消。 (-128)"])
 def test_macos_native_picker_cancel_returns_none(
-    monkeypatch,
+    monkeypatch, message,
 ):
     monkeypatch.setattr(
         local_paths.subprocess,
@@ -162,7 +163,7 @@ def test_macos_native_picker_cancel_returns_none(
         lambda *args, **kwargs: SimpleNamespace(
             returncode=1,
             stdout="",
-            stderr="execution error: User canceled. (-128)",
+            stderr=f"execution error: {message}",
         ),
     )
 

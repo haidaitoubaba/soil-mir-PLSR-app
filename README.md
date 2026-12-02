@@ -103,11 +103,15 @@ General A starts with ten intervals, compares each candidate at its PRESS-recomm
 and stops deleting intervals when the validation error stops improving. The starting smoothing
 window is 17 points. The available settings are 5, 9, 13, 17, 21 and 25 points. The maximum
 rank defaults to 15 and accepts 1–50. Additional windows are compared inside each training set.
+For a global request of 5 points, the second derivative uses 9 points, as observed
+in OPUS 8.7.10 Optimize. Results records both the request and the window actually used.
+Identical method and window combinations are evaluated once.
 The independent Kennard–Stone derivative representation
 defaults to the existing 11-point, quadratic settings. An old run can reuse its legacy
 array-length grid for KS sampling while the new calibration uses native declared points.
 
-First derivatives are computed on the full working grid. SNV operates on the joined channels.
+Derivatives and zero-order SG smoothing are computed on the full working grid before the
+candidate regions are selected. SNV operates on the joined channels.
 Straight-line subtraction and MSC use individual contiguous regions. The model records its grid,
 MSC reference, fitted coefficients, response transform, rank and calibration membership. Normal
 fixed-reference selection uses method-scale residuals per spectrum. Box–Cox and Yeo–Johnson
@@ -115,10 +119,26 @@ automatic lambda estimation is an App extension. Each inner fold fits lambda on 
 references, inverts each held-out scan and scores physical soils equally in original units.
 An already transformed reference column is used directly for native method comparisons.
 
+**Configuration → Preprocessing** lists the support and window settings for each method.
+App extension candidates are labelled wherever methods can be selected. The default search
+uses the four first-derivative recipes. If every selected recipe uses unfiltered intensities,
+each recipe is searched once regardless of the saved smoothing windows.
+
 Results includes the candidate table, rank curves, calibration roster and saved versus
 recommended rank. Existing joblib models use their saved prediction path. A new model requires
 new spectra to cover its recorded grid. Modeling Data also accepts paired OPUS .q2/.q2v files
 and an optional historical .q2o for controlled replay.
+
+After saving a manual refit in **Results → Model Selection**, select the saved rank and use
+**Use this refit in Predict**. Predict verifies the model file and displays the active path and
+saved rank. The original model remains available in Results. Outer-validation metrics shown
+with a refit refer to the original validation run.
+
+In **Spectral QC → Setup**, the default output folder follows the source batch.
+Browse or enter a directory to keep a custom location, or select **Use default** to follow
+the source again. In **Export spectra by review decision**, Browse selects a parent for that
+export only. A successful export creates its own timestamped folder and restores the QC default
+for the next export. Frozen QC selections can be selected explicitly in **Run → Preflight**.
 
 Outer validation splits can run in parallel using the legacy-compatible default of four shared-memory
 workers while numerical libraries inside each worker are limited to one thread. This avoids nested

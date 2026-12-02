@@ -11,6 +11,7 @@ import pandas as pd
 from soil_mir.methods import validation_method_label
 from soil_mir.reporting import list_run_history
 from soil_mir.services.prediction import load_model_bundle
+from soil_mir.services.qc_manifest import digest_file
 from soil_mir.services.run_alias import alias_info, run_display_label
 
 
@@ -69,6 +70,7 @@ def list_model_catalog(output_root, manifests=None):
                     "run_created": manifest.get("created_at"),
                     "alias_error": alias_error, "property": property_name, "method": method,
                     "model_role": role, "variant": variant, "refit_tolerance_pct": tolerance,
+                    "model_sha256": record.get("model_sha256"),
                     "source_validation_tolerance_pct": record.get(
                         "source_validation_tolerance_pct"
                     ),
@@ -98,7 +100,7 @@ def model_file_identity(path):
     stat = resolved.stat()
     if not resolved.is_file():
         raise ValueError("Selected model is not a file.")
-    return str(resolved), stat.st_size, stat.st_mtime_ns
+    return str(resolved), stat.st_size, stat.st_mtime_ns, digest_file(resolved)
 
 
 def _display(value):
@@ -111,10 +113,12 @@ def _display(value):
 
 def preview_model(path, entry=None):
     """Load only a deliberately selected trusted local model; no writes."""
-    bundle = load_model_bundle(path)
     entry = entry or {}
-    if entry and model_file_identity(path)[0] != model_file_identity(entry["path"])[0]:
+    if entry and Path(path).expanduser().resolve() != Path(entry["path"]).expanduser().resolve():
         raise ValueError("Model path does not match the selected catalog artifact.")
+    if entry.get("model_sha256") and digest_file(path) != entry["model_sha256"]:
+        raise ValueError("The saved model file differs from the file recorded for this run.")
+    bundle = load_model_bundle(path)
     for bundle_key, entry_key in (("property_name", "property"), ("validation_method", "method")):
         if bundle.get(bundle_key) and entry.get(entry_key) and (
             bundle[bundle_key] != entry[entry_key]
@@ -172,6 +176,10 @@ def preview_model(path, entry=None):
         "Calibration spectra": entry.get("spectra_dir"),
     }
     metrics = dict(entry.get("source_metrics", {}))
+    if bundle.get("preprocessing_recipe_id"):
+        fields["Preprocessing recipe"] = bundle["preprocessing_recipe_id"]
+        fields["Preprocessing source"] = bundle.get("preprocessing_origin")
+        fields["Search included App extensions"] = bool(bundle.get("contains_app_extensions"))
     # Old manifests may omit some metrics; read the exact source workbook only.
     source = Path(entry.get("source_workbook") or "")
     note = ""

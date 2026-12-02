@@ -12,19 +12,19 @@ from threadpoolctl import threadpool_limits
 
 from soil_mir.general_a_settings import ALGORITHM_VERSION
 from soil_mir.io.opus import OPUS_NATIVE
-from soil_mir.io.quant2 import PREPROCESSING, companion_file, load_optimization
+from soil_mir.io.quant2 import companion_file, load_optimization
 from soil_mir.io.quant2_spectra import (
     Roster,
     acquisition_batches,
     acquisition_matrix,
     common_calibration_axis,
-    prepare_batches,
+    prepare_bases,
     uniform_axis,
 )
 from soil_mir.quant2 import (
-    SUPPORTED,
     format_regions,
     general_a,
+    mark_requested_windows,
     region_slices,
     regions_for_mask,
     search_bounds,
@@ -32,31 +32,23 @@ from soil_mir.quant2 import (
 )
 from soil_mir.quant2_cv import validation_plan
 from soil_mir.quant2_prediction import fit_predictor
+from soil_mir.quant2_recipes import (
+    RECIPES,
+    RECIPE_VERSION,
+    effective_smoothing_window,
+    recipe,
+    search_window_groups,
+)
 from soil_mir.preprocessing import LEGACY_PREPROCESSING_NAMES
 from soil_mir.splits import inner_split_info, validate_sample_ids
 from soil_mir.transforms import VALID_TRANSFORMS, apply_transform
 
 
-APP_NAMES = {
-    0: "Raw Spectra",
-    3: "SNV",
-    7: "1st Derivative",
-    9: "1st Deriv + SLS",
-    10: "1st Deriv + SNV",
-    11: "1st Deriv + MSC",
-}
-METHOD_CODES = {
-    name.casefold(): code for code in SUPPORTED for name in (PREPROCESSING[code], APP_NAMES[code])
-}
+APP_NAMES = {code: r.name for code, r in RECIPES.items()}
 
 
 def preprocessing_code(value):
-    if isinstance(value, (int, np.integer)) and not isinstance(value, (bool, np.bool_)):
-        if value in SUPPORTED:
-            return int(value)
-    if isinstance(value, str) and value.strip().casefold() in METHOD_CODES:
-        return METHOD_CODES[value.strip().casefold()]
-    raise ValueError(f"Unsupported General A preprocessing option: {value!r}.")
+    return recipe(value).code
 
 
 def _integer(value, description, upper=None):
@@ -85,6 +77,13 @@ def _methods_and_windows(cfg):
         raise ValueError("Unsupported General A preprocessing options: " + ", ".join(unsupported))
     if not methods or len(methods) != len(set(methods)):
         raise ValueError("Choose at least one unique General A preprocessing method.")
+    fixed = cfg.get("fixed_preprocessing")
+    fixed_method = None if fixed is None else preprocessing_code(fixed)
+    filter_methods = methods if fixed_method is None else [*methods, fixed_method]
+    if not any(recipe(m).uses_window for m in filter_methods):
+        # The roster's window field is unused for these recipes, including old profiles
+        # that stored a now-invalid SG setting. KS has its own split-design settings.
+        return tuple(methods), (), 17, fixed_method
     base = _integer(cfg.get("sg_window", 17), "Base SG window")
     candidates = cfg.get("sg_windows")
     if candidates is None or not len(candidates):
@@ -96,13 +95,8 @@ def _methods_and_windows(cfg):
         or any(w < 3 or w % 2 == 0 for w in (base, *windows))
     ):
         raise ValueError("Choose unique, odd smoothing windows of at least three points.")
-    fixed = cfg.get("fixed_preprocessing")
-    fixed_method = None if fixed is None else preprocessing_code(fixed)
-    use_derivative = any(m >= 7 for m in methods) or (
-        fixed_method is not None and fixed_method >= 7
-    )
-    if use_derivative and cfg.get("sg_polyorder", 2) != 2:
-        raise ValueError("General A first derivatives require SG polynomial order 2.")
+    if cfg.get("sg_polyorder", 2) != 2:
+        raise ValueError("General A spectral filters require SG polynomial order 2.")
     return tuple(methods), windows, base, fixed_method
 
 
@@ -169,7 +163,14 @@ def _cache_settings(cfg, axis, y, roster, search):
         raise ValueError("Candidate checkpoints require the outer run/fold fingerprint.")
     # The caller identifies the outer split, including inputs withheld from this function.
     # Also bind the realized training order, groups, references, grid and effective options.
-    data = [ALGORITHM_VERSION, "rank-summary-v2", fold_fingerprint, roster, search]
+    data = [
+        ALGORITHM_VERSION,
+        RECIPE_VERSION,
+        "rank-summary-requested-width-v4",
+        fold_fingerprint,
+        roster,
+        search,
+    ]
     digest = hashlib.sha256(
         json.dumps(
             data, ensure_ascii=False, separators=(",", ":"), default=str, allow_nan=False
@@ -184,19 +185,35 @@ def _bundle(predictor, method, regions, transform, lam, *, property_name, units)
     spans = region_slices(predictor.axis, regions)
     intervals = [(float(predictor.axis[s.start]), float(predictor.axis[s.stop - 1])) for s in spans]
     label = format_regions(regions)
+    rec = recipe(method)
+    window = predictor.window if rec.uses_window else None
     prep = {
         "algorithm": ALGORITHM_VERSION,
         "name": APP_NAMES[method],
         "method_code": method,
-        "window": predictor.window,
-        "polyorder": 2,
+        "recipe_version": RECIPE_VERSION,
+        "recipe_id": rec.identifier,
+        "origin": "OPUS" if rec.native else "App extension",
+        "sg_order": rec.order,
+        "window": window,
+        "polyorder": 2 if rec.uses_window else None,
+        "edge_rule": rec.edges,
+        "numeric_precision": rec.precision,
+        "postprocessing": rec.post,
+        "msc_reference_population": "all calibration spectra"
+        if rec.post == "segment_msc"
+        else None,
+        "grid_rule": "full acquisition before aligned cut, full method grid after resampling",
         "segment_lengths": [s.stop - s.start for s in spans],
         "msc_reference": predictor.msc_reference,
-        "derivative_edges": "Full acquisition on aligned scans, full method grid after resampling",
+        "derivative_edges": rec.edges if rec.order in (1, 2) else None,
     }
     return {
         "algorithm_version": ALGORITHM_VERSION,
-        "bundle_version": 4,
+        "bundle_version": 5,
+        "preprocessing_recipe_version": RECIPE_VERSION,
+        "preprocessing_recipe_id": rec.identifier,
+        "preprocessing_origin": prep["origin"],
         "quant2_predictor": predictor,
         "model": predictor,
         "pls_model": predictor,
@@ -209,8 +226,8 @@ def _bundle(predictor, method, regions, transform, lam, *, property_name, units)
         "requested_regions_cm1": [(float(hi), float(lo)) for hi, lo, _, _ in regions],
         "selected_channel_intervals": [(s.start, s.stop - 1) for s in spans],
         "wavenumbers": predictor.axis.copy(),
-        "selected_sg_window": predictor.window,
-        "smoothing_applicable": method >= 7,
+        "selected_sg_window": window,
+        "smoothing_applicable": rec.uses_window,
         "grid_step_cm1": float(np.abs(np.diff(predictor.axis)).mean()),
         "response_transform": transform,
         "response_transform_parameter": lam,
@@ -322,17 +339,25 @@ def fit_general_a(X, y_original, groups, wavenumbers, cfg, group_labels):
             cfg.get("fixed_regions_cm1"),
         ],
     )
-    trials_frames, curve_frames, comparison = [], [], []
-    winner = None
-    needs_derivative = any(code >= 7 for code in methods)
-    for window in windows:
-        aligned, dx = prepare_batches(batches, axis, window if needs_derivative else None)
+    trials_frames, curve_frames = [], []
+    windowed = any(recipe(code).uses_window for code in methods)
+    search_windows = windows if windowed else (base_window,)
+    scheduled, references = search_window_groups(methods, search_windows, base_window)
+    count = 0
+    progress = cfg.get("_candidate_progress")
+
+    def report(i, name, score):
+        progress(count + i, name, score)
+
+    for requested, window, window_methods in scheduled:
+        orders = {recipe(m).order for m in window_methods if recipe(m).uses_window}
+        aligned, dx = prepare_bases(batches, axis, window, sorted(orders))
         roster = Roster(property_name, names, roles, ids, reference, axis, aligned, window, False)
         trials, curves = general_a(
             roster,
             high,
             low,
-            methods,
+            window_methods,
             maximum,
             differentiated=dx,
             plan=plan,
@@ -340,50 +365,77 @@ def fit_general_a(X, y_original, groups, wavenumbers, cfg, group_labels):
             return_paths=True,
             thread_limit=limit,
             candidate_cache=candidate_cache,
-            progress=cfg.get("_candidate_progress"),
+            progress=report if progress else None,
         )
+        mark_requested_windows(trials, requested, references, windowed)
+        mark_requested_windows(curves, requested, references, windowed)
+        trials["Trial"] += count
+        curves["Trial"] += count
+        count += len(trials)
         trials_frames.append(trials)
         curve_frames.append(curves)
-        best_index = trials.RMSECV.idxmin()
-        row = trials.loc[best_index]
+        del roster, aligned, dx
+    trials = pd.concat(trials_frames, ignore_index=True)
+    curves = pd.concat(curve_frames, ignore_index=True)
+    winner, comparison = None, []
+    method_priority = {code: i for i, code in enumerate(methods)}
+    for window in search_windows:
+        available = (
+            trials.loc[trials["Requested windows"].map(lambda values: window in values)]
+            if windowed
+            else trials
+        )
+        # The same window-free candidate participates in each comparison with one global trial ID.
+        row = (
+            available.assign(priority=available["Method code"].map(method_priority))
+            .sort_values(["RMSECV", "priority", "Trial"], kind="stable")
+            .iloc[0]
+        )
         score = float(row.RMSECV)
         comparison.append(
             {
-                "Smoothing points": window,
+                "Smoothing points": window if windowed else None,
+                "Requested smoothing points": window if windowed else None,
+                "Effective smoothing points": effective_smoothing_window(
+                    row["Method code"], window
+                ),
                 "Trial": int(row.Trial),
                 "Recommended Rank": row.Rank,
                 "RMSECV": score,
-                "Smoothing applicable": int(row["Method code"]) >= 7,
+                "Smoothing applicable": bool(row["Smoothing applicable"]),
             }
         )
         if np.isfinite(score):
             key = (score, window != base_window, len(comparison))
             if winner is None or key < winner[0]:
-                winner = (key, row, roster, dx)
+                winner = (key, row, window)
     if winner is None:
         errors = list(dict.fromkeys(str(t.iloc[0]["Rank limit reason"]) for t in trials_frames))
         raise ValueError("No evaluable General A candidate. " + " ".join(errors))
-    _, winning_row, roster, dx = winner
-    selected_window, method = roster.smoothing, int(winning_row["Method code"])
+    _, winning_row, requested_window = winner
+    method = int(winning_row["Method code"])
     optimization_rank = int(winning_row.Rank)
     regions = winning_row.Regions
-    trials = pd.concat(trials_frames, ignore_index=True)
-    curves = pd.concat(curve_frames, ignore_index=True)
     comparison = pd.DataFrame(comparison)
-    comparison["Selected"] = comparison["Smoothing points"] == selected_window
-    trials["Selected"] = (trials["Smoothing points"] == selected_window) & (
-        trials.Trial == winning_row.Trial
-    )
+    comparison["Selected"] = [w == requested_window for w in search_windows]
+    trials["Selected"] = trials.Trial == winning_row.Trial
     eligible = trials.loc[np.isfinite(trials.RMSECV)]
+    preferred = sorted(search_windows, key=lambda width: width != base_window)
+    window_priority = {width: i for i, width in enumerate(preferred)}
     order = (
-        eligible.assign(base_priority=eligible["Smoothing points"].ne(base_window))
-        .sort_values(["RMSECV", "base_priority"], kind="stable")
+        eligible.assign(
+            window_priority=eligible["Requested windows"].map(
+                lambda values: min((window_priority[w] for w in values), default=0)
+            ),
+            method_priority=eligible["Method code"].map(method_priority),
+        )
+        .sort_values(["RMSECV", "window_priority", "method_priority", "Trial"], kind="stable")
         .index
     )
     trials["Overall Rank"] = pd.Series(pd.NA, index=trials.index, dtype="Int64")
     trials.loc[order, "Overall Rank"] = np.arange(1, len(order) + 1)
     curves["Region"] = curves["Regions (cm-1)"]
-    curves["Native Preprocessing"] = curves.Preprocessing
+    curves["Native Preprocessing"] = curves.Preprocessing.where(curves["Recipe origin"] == "OPUS")
     curves["Preprocessing"] = curves["Method code"].map(APP_NAMES)
     curves["Phase"] = "General A"
     custom = fixed_regions is not None or fixed_method is not None
@@ -391,16 +443,31 @@ def fit_general_a(X, y_original, groups, wavenumbers, cfg, group_labels):
         regions = fixed_regions
     if fixed_method is not None:
         method = fixed_method
-        if method >= 7 and dx is None:
-            _, dx = prepare_batches(batches, axis, selected_window)
-    selected = (curves["Smoothing points"] == selected_window) & (curves.Trial == winning_row.Trial)
+    rec = recipe(method)
+    selected_window = effective_smoothing_window(method, requested_window)
+    roster_window = requested_window if selected_window is None else selected_window
+    aligned, dx = prepare_bases(
+        batches, axis, roster_window, (rec.order,) if rec.uses_window else ()
+    )
+    roster = Roster(
+        property_name, names, roles, ids, reference, axis, aligned, roster_window, False
+    )
+    selected = curves.Trial == winning_row.Trial
     with threadpool_limits(limits=limit, user_api="blas"):
         final_path = validate_selection(roster, regions, method, maximum, dx, plan=plan)
     if final_path.recommended_rank is None:
         raise ValueError(final_path.limit_reason)
     if custom:
         manual = _fixed_curve(
-            final_path, format_regions(regions), method, selected_window, "RMSECV"
+            final_path,
+            format_regions(regions),
+            method,
+            selected_window if rec.uses_window else None,
+            "RMSECV",
+        )
+        manual["Requested smoothing points"] = requested_window if rec.uses_window else None
+        manual["Requested windows"] = [((requested_window,) if rec.uses_window else ())] * len(
+            manual
         )
         curves = pd.concat(
             [curves, manual.assign(Phase="Final fixed validation")], ignore_index=True
@@ -472,7 +539,10 @@ def fit_general_a(X, y_original, groups, wavenumbers, cfg, group_labels):
         calibration_search_results=curves,
         window_comparison=comparison,
         preprocessing_order=[APP_NAMES[m] for m in methods],
-        sg_windows=list(windows),
+        contains_app_extensions=any(not recipe(m).native for m in methods),
+        sg_windows=list(dict.fromkeys(w for _, w in references if w is not None)),
+        selected_requested_sg_window=requested_window if rec.uses_window else None,
+        requested_sg_windows=list(cfg.get("sg_windows") or [cfg.get("sg_window", 17)]),
         sg_base_window=base_window,
         scoring_scale="original" if automatic else "method",
         scoring_unit="soil" if automatic else "spectrum",
@@ -519,7 +589,11 @@ def _fixed_curve(result, region, method, window, error_label):
             "Regions (cm-1)": region,
             "Preprocessing": APP_NAMES[method],
             "Method code": method,
+            "Recipe ID": recipe(method).identifier,
+            "Recipe origin": "OPUS" if recipe(method).native else "App extension",
+            "Smoothing applicable": recipe(method).uses_window,
             "Smoothing points": window,
+            "Effective smoothing points": window,
             "PRESS": result.press,
             error_label: result.rmse,
             "R2_CV": result.r2_percent / 100,
@@ -575,7 +649,7 @@ def fit_archived_bundle(
         if optimization_rank is None:
             optimization_rank = archived_top
     curves = _fixed_curve(
-        result, bundle["selected_region"], method, model.smoothing, model.error_label
+        result, bundle["selected_region"], method, bundle["selected_sg_window"], model.error_label
     )
     curves["Selected"] = curves.Rank == saved
     curves["Phase"] = "Archived fixed validation"
@@ -626,7 +700,10 @@ def fit_archived_bundle(
             if differentiated is not None
             else "Embedded method spectra"
         ),
-        sg_windows=[model.smoothing],
+        contains_app_extensions=False,
+        sg_windows=[model.smoothing] if recipe(method).uses_window else [],
+        requested_sg_windows=[],
+        selected_requested_sg_window=None,
         validation_method="archived_fixed_test" if model.test_set else "archived_grouped_cv",
         selection_error_label=model.error_label,
         model_role="archived_fixed_method",
@@ -641,11 +718,19 @@ def predict_method_scale(bundle, rows):
     """Predict ordered (values, axis) pairs using only state saved in the model bundle."""
     predictor = bundle["quant2_predictor"]
     batches = acquisition_batches(rows)
-    window = predictor.window if predictor.method >= 7 else None
+    rec = predictor.spectral_recipe
+    window = predictor.window if rec.uses_window else None
     predictions = np.empty(sum(len(idx) for _, idx, _ in batches))
     with threadpool_limits(limits=2, user_api="blas"):
         for source, indices, matrix in batches:
-            aligned, dx = acquisition_matrix(matrix, source, predictor.axis, window)
+            aligned, dx = acquisition_matrix(
+                matrix,
+                source,
+                predictor.axis,
+                window,
+                order=rec.order,
+                recipe_version=predictor.recipe_version,
+            )
             predictions[indices] = predictor.predict_prepared(aligned, dx)
     if not np.isfinite(predictions).all():
         raise ValueError("General A produced non-finite method-scale predictions.")

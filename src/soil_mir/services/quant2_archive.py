@@ -7,9 +7,11 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from soil_mir.general_a_settings import require_selectable, validate_common_windows
 from soil_mir.io.quant2 import companion_file, load_optimization, load_quant2
-from soil_mir.io.quant2_spectra import archived_acquisition_derivative
+from soil_mir.io.quant2_spectra import archived_acquisition_bases, archived_acquisition_derivative
 from soil_mir.quant2 import general_a, region_slices, search_bounds
+from soil_mir.quant2_recipes import effective_smoothing_window, recipe
 from soil_mir.quant2_training import fit_archived_bundle, preprocessing_code
 
 
@@ -36,7 +38,11 @@ def _record_sources(bundle, method, source_folder, verification):
     if source_folder:
         source = "Embedded method absorbance verified against original acquisitions"
         if bundle["smoothing_applicable"] and verification.get("Aligned acquisition rows", 0):
-            source = "Embedded absorbance with matched original-acquisition derivative edges"
+            source = (
+                "Embedded absorbance with matched original-acquisition smoothing edges"
+                if bundle["preprocessing"]["sg_order"] == 0
+                else "Embedded absorbance with matched original-acquisition derivative edges"
+            )
     bundle.update(
         archive_method_file=str(method.path.resolve()),
         archive_method_sha256=hashlib.sha256(method.path.read_bytes()).hexdigest(),
@@ -140,12 +146,29 @@ def rebuild_method(
     saved_rank=None,
 ):
     method = load_quant2(Path(path))
-    if window is not None and optimize:
-        method = replace(method, smoothing=int(window))
+    method_codes = [preprocessing_code(m) for m in methods] if optimize else [method.preprocessing]
+    require_selectable(method_codes)
+    if optimize and any(recipe(code).uses_window for code in method_codes):
+        width = method.smoothing if window is None else window
+        validate_common_windows(method_codes, [width])
+        method = replace(method, smoothing=int(width))
     differentiated = None
     verification = {}
+    effective = {
+        code: effective_smoothing_window(code, method.smoothing) if optimize else method.smoothing
+        for code in method_codes
+        if recipe(code).uses_window
+    }
     if source_folder:
-        differentiated, verification = archived_acquisition_derivative(method, Path(source_folder))
+        filters = {(recipe(code).order, width) for code, width in effective.items()}
+        if filters == {(1, method.smoothing)}:
+            differentiated, verification = archived_acquisition_derivative(
+                method, Path(source_folder)
+            )
+        else:
+            differentiated, verification = archived_acquisition_bases(
+                method, Path(source_folder), sorted(filters)
+            )
     if not optimize:
         bundle = fit_archived_bundle(method, differentiated=differentiated, transform=transform)
         _record_sources(bundle, method, source_folder, verification)
@@ -162,7 +185,7 @@ def rebuild_method(
     trials, curves = general_a(
         method,
         *ends,
-        [preprocessing_code(m) for m in methods],
+        method_codes,
         limit,
         differentiated=differentiated,
         return_paths=True,
@@ -173,10 +196,13 @@ def rebuild_method(
     best = valid.loc[valid[method.error_label].idxmin()]
     rank = int(best["Rank"])
     # A newly optimized snapshot has its own evaluated rank limit.
-    roster = replace(method, rmse=np.empty(limit))
+    selected_method = int(best["Method code"])
+    roster = replace(
+        method, rmse=np.empty(limit), smoothing=effective.get(selected_method, method.smoothing)
+    )
     bundle = fit_archived_bundle(
         roster,
-        method=int(best["Method code"]),
+        method=selected_method,
         regions=best["Regions"],
         rank=rank if saved_rank is None else saved_rank,
         differentiated=differentiated,
@@ -193,6 +219,13 @@ def rebuild_method(
     bundle["calibration_scope"] = "General A optimization of the supplied archive roster"
     bundle["general_a_source"] = "Independent General A search on the supplied archive roster"
     bundle["model_role"] = "archive_general_a"
+    bundle["preprocessing_order"] = [recipe(code).name for code in method_codes]
+    bundle["requested_sg_windows"] = [method.smoothing] if effective else []
+    bundle["sg_windows"] = list(dict.fromkeys(effective.values()))
+    bundle["selected_requested_sg_window"] = (
+        method.smoothing if selected_method in effective else None
+    )
+    bundle["contains_app_extensions"] = any(not recipe(code).native for code in method_codes)
     bundle["requested_search_bounds_cm1"] = (hi, lo)
     bundle["search_bounds_cm1"] = ends
     _record_sources(bundle, method, source_folder, verification)

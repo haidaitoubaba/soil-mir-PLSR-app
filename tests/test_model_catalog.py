@@ -76,3 +76,23 @@ def test_catalog_exact_combinations_and_source_validation_metrics(tmp_path):
     assert info["metrics"]["R2"] == 0.8
     assert info["metrics"]["RPD"] == "Not recorded"
     assert info["source_only"] is True
+
+
+def test_model_identity_detects_same_size_and_timestamp_replacement(tmp_path):
+    import os
+    from soil_mir.services.model_catalog import model_file_identity
+
+    model = tmp_path / "Final_Model.joblib"
+    model.write_bytes(b"first")
+    stamp = model.stat()
+    original = model_file_identity(model)
+    model.write_bytes(b"other")
+    os.utime(model, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+    assert model_file_identity(model) != original
+
+
+def test_preview_checks_refit_file_digest_before_opening(tmp_path):
+    model = tmp_path / "Final_Model.joblib"
+    model.write_bytes(b"replaced after the refit")
+    with pytest.raises(ValueError, match="differs from the file recorded"):
+        preview_model(model, {"path": model, "model_sha256": "0" * 64})

@@ -6,7 +6,7 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 
-from soil_mir.ui_state import remember_widget, request_section, section_navigation
+from soil_mir.ui_state import remember_widget, request_section, reset_remembered, section_navigation
 from soil_mir.services.run_alias import alias_info, run_display_label
 
 from soil_mir.methods import (
@@ -17,8 +17,12 @@ from soil_mir.plotting import (
     measured_vs_predicted_figure,
     residual_distribution_figure,
     residual_figure,
+    selected_rank_path,
 )
-from soil_mir.general_a_settings import ALGORITHM_VERSION, GENERAL_A_METHODS
+from soil_mir.general_a_settings import GENERAL_A_METHODS, is_general_a_version, method_option_label
+from soil_mir.reporting import read_run_manifest
+from soil_mir.services.model_catalog import catalog_options, list_model_catalog
+from soil_mir.ui_models import use_in_predict
 from soil_mir.regions import (
     build_tolerance_comparison,
 )
@@ -331,7 +335,7 @@ elif section == "Model Selection":
             f"outer Group stratification used: **{outer_used}** · "
             f"inner CV Group stratification used: **{inner_used}**"
         )
-    if result.get("config", {}).get("algorithm_version") == ALGORITHM_VERSION:
+    if is_general_a_version(result.get("config", {}).get("algorithm_version")):
         model = result.get("final_model") or {}
         settings = result["final_settings"]
         trials = model.get("general_a_trials", result.get("general_a_trials", pd.DataFrame()))
@@ -342,6 +346,10 @@ elif section == "Model Selection":
         metadata = model or result.get("model_metadata", {})
         step = metadata.get("grid_step_cm1")
         window = metadata.get("selected_sg_window")
+        requested_window = metadata.get("selected_requested_sg_window")
+        if window and requested_window and requested_window != window:
+            st.caption(f"The selected recipe uses {window} points for the "
+                       f"global request of {requested_window} points.")
         if metadata.get("smoothing_applicable", True) and step and window and window > 1:
             st.caption(
                 f"Final grid spacing {step:.4f} cm⁻¹ · {window} points span "
@@ -369,6 +377,8 @@ elif section == "Model Selection":
             if scoring == "soil"
             else "General A · method-scale PRESS per validation spectrum."
         )
+        if model.get("contains_app_extensions") or metadata.get("contains_app_extensions"):
+            st.caption("The General A search included App extension preprocessing.")
         st.subheader("General A candidate sequence")
         st.dataframe(trials, use_container_width=True, hide_index=True)
         if len(windows) > 1:
@@ -379,6 +389,7 @@ elif section == "Model Selection":
             st.dataframe(roster, use_container_width=True, hide_index=True)
         if last_run:
             with st.expander("Refit and save a final model"):
+                selection_key = f"saved_refit_{run_key}_{selected_property}_{selected_method}"
                 with st.form(f"refit_{run_key}_{selected_property}_{result['method']}"):
                     save_rank = st.number_input(
                         "Rank to save (0 uses the validation recommendation)",
@@ -387,7 +398,9 @@ elif section == "Model Selection":
                         value=0,
                     )
                     prep = st.selectbox(
-                        "Final preprocessing", ["Optimization winner", *GENERAL_A_METHODS]
+                        "Final preprocessing", ["Optimization winner", *GENERAL_A_METHODS],
+                        format_func=lambda m: m if m == "Optimization winner"
+                        else method_option_label(m),
                     )
                     regions = st.text_area("Final regions (optional, one high low pair per line)")
                     exclusions = st.text_area(
@@ -421,7 +434,31 @@ elif section == "Model Selection":
                     except (OSError, ValueError, RuntimeError) as exc:
                         st.error(str(exc))
                     else:
-                        st.success(f"Final model saved for Predict: {refit['artifacts']['model']}")
+                        saved_path = str(Path(refit["artifacts"]["model"]).resolve())
+                        reset_remembered(selection_key, saved_path)
+                        st.success(f"Saved final refit: {saved_path}")
+                run_dir = Path(last_run).resolve()
+                try:
+                    catalog = list_model_catalog(run_dir.parent, [read_run_manifest(run_dir)])
+                except (OSError, ValueError) as exc:
+                    st.warning(f"Cannot read saved refits: {exc}")
+                    catalog = []
+                refits = {item["path"]: item for item in catalog_options(
+                    catalog, run_dir.name, selected_property, selected_method
+                ) if item["model_role"] == "final_only_refit"}
+                if refits:
+                    selected = remember_widget(
+                        st, "selectbox", "Saved refit for prediction", key=selection_key,
+                        options=list(refits), format_func=lambda path: refits[path]["variant"],
+                    )
+                    item = refits[selected]
+                    saved = item["final_model"]
+                    st.write(f"{selected_property} · {saved.get('preprocessing', '—')} · "
+                             f"saved rank {saved.get('rank', '—')}")
+                    st.code(selected)
+                    st.caption("Outer-validation metrics belong to the original run.")
+                    if st.button("Use this refit in Predict"):
+                        use_in_predict(item)
     else:
         table = result.get("tolerance_comparison")
         if table is None:
@@ -492,19 +529,7 @@ elif section == "Diagnostics":
         use_container_width=False,
     )
 
-    final_search = result["final_search"]
-    if "Smoothing points" in final_search and "Smoothing points" in final_settings:
-        final_search = final_search.loc[
-            final_search["Smoothing points"] == final_settings["Smoothing points"]
-        ]
-    selected_path = final_search[
-        (final_search["Region"] == final_settings["Region"])
-        & (
-            final_search["Preprocessing"]
-            == final_settings["Preprocessing"]
-        )
-        & (final_search["Status"] == "Success")
-    ][["Rank", "RMSECV"]].sort_values("Rank")
+    selected_path = selected_rank_path(result["final_search"], final_settings)
     if not selected_path.empty:
         st.subheader("Selected model rank path")
         st.line_chart(
@@ -663,15 +688,17 @@ elif section == "Export":
                 ),
             )
 
-        if model.is_file() and st.button("Use final model in Predict"):
-            st.session_state.soil_mir_predict_model_input = str(model)
-            st.session_state.soil_mir_predict_selected_history_model = {
-                "run_id": Path(last_run).name if last_run else "",
-                "property": result["property"], "method": result["method"], "path": str(model),
-                "model_role": "validated_final_model",
-            }
+        if model.is_file() and st.button("Use original final model in Predict"):
             if last_run:
-                st.session_state.rc6_predict_root = str(Path(last_run).parent)
-                st.session_state.rc6_predict_incoming = True
-            request_section("predict", "Model")
-            st.switch_page("pages/5_Predict.py")
+                use_in_predict({
+                    "root": str(Path(last_run).resolve().parent), "run_id": Path(last_run).name,
+                    "property": result["property"], "method": result["method"],
+                    "path": str(model.resolve()), "model_role": "validated_final_model",
+                })
+            else:
+                reset_remembered("predict_source", "Browse model file")
+                st.session_state.rc6_predict_manual_path = str(model.resolve())
+                st.session_state.pop("soil_mir_predict_selected_history_model", None)
+                st.session_state.pop("rc6_predict_incoming", None)
+                request_section("predict", "Model")
+                st.switch_page("pages/5_Predict.py")

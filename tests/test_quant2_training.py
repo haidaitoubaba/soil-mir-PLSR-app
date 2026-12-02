@@ -96,8 +96,9 @@ def test_fixed_scale_scores_spectra_smoothing_ties_and_outer_method_equivalence(
         )
         assert bundle["algorithm_version"] == ALGORITHM_VERSION
         assert bundle["scoring_scale"] == "method" and bundle["scoring_unit"] == "spectrum"
-        assert bundle["selected_sg_window"] == 5 and not bundle["smoothing_applicable"]
-        assert bundle["sg_windows"] == [3, 5, 7]
+        assert bundle["selected_sg_window"] is None and not bundle["smoothing_applicable"]
+        assert bundle["sg_windows"] == [] and bundle["requested_sg_windows"] == [3, 5, 7]
+        assert len(bundle["window_comparison"]) == 1
         selected = path.loc[path.Selected].iloc[0]
         current = (
             bundle["general_a_trials"].Mask.tolist(),
@@ -160,10 +161,10 @@ def test_common_rank_exhaustion_and_invalid_controls():
     with pytest.raises(ValueError, match="was not successfully validated"):
         fit_calibration_model(x, y, ids, axis, dict(cfg, saved_rank=40), labels)
     with pytest.raises(
-        ValueError, match="Unsupported General A preprocessing option.*SG Smoothing"
+        ValueError, match="Unsupported General A preprocessing option.*Unknown spectral recipe"
     ):
         fit_calibration_model(
-            x, y, ids, axis, dict(cfg, preprocessing_methods=["SG Smoothing"]), labels
+            x, y, ids, axis, dict(cfg, preprocessing_methods=["Unknown spectral recipe"]), labels
         )
     bad = fold.copy()
     bad[-1] += 1
@@ -277,7 +278,7 @@ def test_interrupted_search_resumes_committed_candidate_paths(tmp_path, monkeypa
     assert len(calls) == len(altered["general_a_trials"])
     calls.clear()
     with closing(sqlite3.connect(database)) as db, db:
-        db.execute("update rank_paths_v1 set summary='damaged' where window=5 and mask=1023")
+        db.execute("update rank_paths_v1 set summary='damaged' where window=0 and mask=1023")
     recovered, *_ = fit_calibration_model(x, y, groups, axis, cached, labels)
     assert len(calls) == 1
     pd.testing.assert_frame_equal(recovered["general_a_trials"], expected["general_a_trials"])

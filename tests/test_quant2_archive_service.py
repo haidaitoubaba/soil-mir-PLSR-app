@@ -211,13 +211,45 @@ def test_archive_new_search_has_own_source_roles_and_ranks(tmp_path, monkeypatch
         service.compare_archived_validation(saved, bundle)
 
 
+def test_archive_requested_width_and_fixed_effective_width(tmp_path, monkeypatch):
+    from soil_mir import general_a_settings as settings
+
+    saved, _ = archive(tmp_path)
+    monkeypatch.setitem(settings.METHOD_STATUS, 8, settings.VERIFIED_NATIVE)
+    monkeypatch.setattr(service, "load_quant2", lambda _: saved)
+    bundle, trials = service.rebuild_method(
+        saved.path, optimize=True, methods=[8], max_rank=2, bounds=(104, 126), window=5
+    )
+    assert set(trials["Requested smoothing points"]) == {5}
+    assert set(trials["Effective smoothing points"]) == {9}
+    assert bundle["selected_requested_sg_window"] == 5
+    assert bundle["selected_sg_window"] == bundle["quant2_predictor"].window == 9
+    native = replace(saved, smoothing=9, preprocessing=8)
+    monkeypatch.setattr(service, "load_quant2", lambda _: native)
+    fixed, _ = service.rebuild_method(saved.path)
+    assert fixed["selected_requested_sg_window"] is None
+    assert fixed["selected_sg_window"] == 9
+
+
 def test_modeling_data_page_displays_both_downloadable_comparisons(tmp_path, monkeypatch):
+    from soil_mir.services import local_paths
+
     saved, _ = archive(tmp_path)
     monkeypatch.setattr(service, "load_quant2", lambda _: saved)
     monkeypatch.setattr(ui_archive, "load_quant2", lambda _: saved)
     page = Path(__file__).resolve().parents[1] / "app" / "pages" / "1_Data.py"
     app = AppTest.from_file(page, default_timeout=120).run()
-    app.text_input(key="archive_method_path").set_value(str(saved.path)).run()
+    choices = iter([saved.path, tmp_path, None])
+    monkeypatch.setattr(local_paths, "choose_local_path", lambda *a, **kw: next(choices))
+    app.button(key="archive_browse_method").click().run()
+    assert app.text_input(key="archive_method_path").value == str(saved.path)
+    transform = next(w for w in app.selectbox if w.label == "Inverse transform for prediction")
+    transform.set_value("sqrt").run()
+    app.button(key="archive_browse_folder").click().run()
+    app.button(key="archive_browse_folder").click().run()
+    assert app.text_input(key="archive_acquisition_folder").value == str(tmp_path)
+    assert next(w for w in app.selectbox if w.label == transform.label).value == "sqrt"
+    app.text_input(key="archive_acquisition_folder").set_value("").run()
     next(button for button in app.button if button.label == "Build from archive").click().run()
     assert not app.exception
     downloads = {item.proto.label for item in app.get("download_button")}

@@ -206,10 +206,20 @@ def test_optimizer_searches_explicit_new_preprocessing_candidates():
     assert best["Preprocessing"] in cfg["preprocessing_methods"]
     assert search["Selected"].sum() == 1
 
-    with pytest.raises(ValueError, match="Unsupported General A preprocessing") as error:
-        fit_calibration_model(X, y, keys, axis, cfg, labels)
-    for unmapped in ("MSC", "SG Smoothing", "2nd Derivative", "2nd Deriv + SNV", "2nd Deriv + MSC"):
-        assert repr(unmapped) in str(error.value)
+    from soil_mir.general_a_settings import method_support_table
+
+    unavailable = {
+        row["Method"]
+        for row in method_support_table()
+        if not row["Selectable"] and row["Method"] in cfg["preprocessing_methods"]
+    }
+    if unavailable:
+        with pytest.raises(ValueError, match="Unsupported General A preprocessing") as error:
+            fit_calibration_model(X, y, keys, axis, cfg, labels)
+        assert all(name in str(error.value) for name in unavailable)
+    else:
+        bundle, *_ = fit_calibration_model(X, y, keys, axis, cfg, labels)
+        assert bundle["preprocessing_order"] == cfg["preprocessing_methods"]
 
 
 @pytest.mark.parametrize("name", ["Raw Spectra", "SNV", "1st Deriv + MSC"])

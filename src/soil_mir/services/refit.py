@@ -12,7 +12,7 @@ import joblib
 import numpy as np
 import pandas as pd
 
-from soil_mir.general_a_settings import ALGORITHM_VERSION
+from soil_mir.general_a_settings import ALGORITHM_VERSION, is_general_a_version
 from soil_mir.io.opus import OPUS_LEGACY
 from soil_mir.reporting import (
     RUN_MANIFEST_NAME,
@@ -25,6 +25,7 @@ from soil_mir.reporting import (
 )
 from soil_mir.services.calibration import load_calibration_dataset, refit_final_model_only
 from soil_mir.services.history import load_run_config
+from soil_mir.services.qc_manifest import digest_file
 
 
 def refit_saved_run_rank(
@@ -68,7 +69,7 @@ def refit_saved_run_rank(
         {},
     )
     previous_selection = dict(previous.get("final_model") or {})
-    if config.get("algorithm_version") == ALGORITHM_VERSION:
+    if is_general_a_version(config.get("algorithm_version")):
         from soil_mir.services.run_execution import _input_fingerprints
 
         saved = config.get("input_fingerprints", {}).get(property_name)
@@ -147,6 +148,8 @@ def refit_saved_run_rank(
         stage = Path(directory) / refit_id
         stage.mkdir()
         joblib.dump(model, stage / names["model"], compress=3)
+        model_sha256 = digest_file(stage / names["model"])
+        metadata["model_sha256"] = model_sha256
         write_json(stage / names["metadata"], metadata)
         write_json(stage / names["config"], public_config(refit["config"]))
         with pd.ExcelWriter(stage / names["workbook"], engine="openpyxl") as writer:
@@ -164,6 +167,7 @@ def refit_saved_run_rank(
         final_model=metadata,
         algorithm_version=ALGORITHM_VERSION,
         refit_saved_rank=model["selected_rank"],
+        model_sha256=model_sha256,
         created_at=timestamp.isoformat(),
         artifacts=artifacts,
         outer_validation_rerun=False,

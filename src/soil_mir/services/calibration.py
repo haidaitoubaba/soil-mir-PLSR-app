@@ -11,7 +11,9 @@ from soil_mir.config import ColumnConfig
 from soil_mir.general_a_settings import (
     ALGORITHM_VERSION,
     split_design_config,
+    uses_window,
     validate_training_options,
+    window_spans,
 )
 from soil_mir.io.spectra import load_spectra_cached
 from soil_mir.io.scan_sources import reference_keys
@@ -385,12 +387,18 @@ def load_calibration_dataset(
 
 
 def _general_a_dataset_config(dataset, cfg, sg_windows, ks_sg_window, ks_sg_polyorder):
+    cfg = dict(cfg, sg_windows=sg_windows or [])
+    validate_training_options(cfg)
+    active = cfg.get("preprocessing_methods")
+    windowed = active is None or any(uses_window(m) for m in active)
+    if cfg.get("fixed_preprocessing") is not None:
+        windowed |= uses_window(cfg["fixed_preprocessing"])
+    candidates = list(dict.fromkeys([cfg["sg_window"], *(sg_windows or ())])) if windowed else []
     cfg = dict(cfg, algorithm_version=ALGORITHM_VERSION, region_search_n_windows=10,
-               sg_windows=list(dict.fromkeys([cfg["sg_window"], *(sg_windows or ())])),
+               sg_windows=candidates,
                ks_sg_window=ks_sg_window,
                ks_sg_polyorder=ks_sg_polyorder)
     cfg.pop("rmsecv_tolerance_pct", None)
-    validate_training_options(cfg)
     if dataset.scan_names:
         cfg["_scan_names"] = dataset.scan_names
     if dataset.raw_spectra:
@@ -436,8 +444,8 @@ def run_validation_analysis(
         "exclude_co2": dataset.exclude_co2,
         "co2_exclude_min": 2300.0,
         "co2_exclude_max": 2400.0,
-        "sg_window": int(sg_window),
-        "sg_polyorder": int(sg_polyorder),
+        "sg_window": sg_window,
+        "sg_polyorder": sg_polyorder,
         **(
             {"preprocessing_methods": list(preprocessing_methods)}
             if preprocessing_methods is not None
@@ -543,8 +551,8 @@ def refit_final_model_only(
         "exclude_co2": dataset.exclude_co2,
         "co2_exclude_min": 2300.0,
         "co2_exclude_max": 2400.0,
-        "sg_window": int(sg_window),
-        "sg_polyorder": int(sg_polyorder),
+        "sg_window": sg_window,
+        "sg_polyorder": sg_polyorder,
         **(
             {"preprocessing_methods": list(preprocessing_methods)}
             if preprocessing_methods is not None
@@ -606,13 +614,13 @@ def refit_final_model_only(
         "group_count": dataset.group_count,
         "missing_group_samples": dataset.missing_group_samples,
     }
-    cfg = _general_a_dataset_config(dataset, cfg, sg_windows, ks_sg_window, ks_sg_polyorder)
     if saved_rank is not None:
         cfg["saved_rank"] = saved_rank
     if fixed_regions_cm1 is not None:
         cfg["fixed_regions_cm1"] = fixed_regions_cm1
     if fixed_preprocessing is not None:
         cfg["fixed_preprocessing"] = fixed_preprocessing
+    cfg = _general_a_dataset_config(dataset, cfg, sg_windows, ks_sg_window, ks_sg_polyorder)
 
     with numerical_thread_context(cfg):
         (
@@ -689,8 +697,6 @@ def preflight_validation_methods(
         spacing = max(abs(a[-1] - a[0]) / (len(a) - 1) for _, a in dataset.raw_spectra)
     else:
         spacing = float(np.median(np.abs(np.diff(dataset.wavenumbers))))
-    windows = list(dict.fromkeys([sg_window, *(sg_windows or [])]))
-    spans = ", ".join(f"{n} pt: {(n - 1) * spacing:.3f}" for n in windows)
     records = []
 
     for method in methods:
@@ -713,8 +719,8 @@ def preflight_validation_methods(
             "exclude_co2": dataset.exclude_co2,
             "co2_exclude_min": 2300.0,
             "co2_exclude_max": 2400.0,
-            "sg_window": int(sg_window),
-            "sg_polyorder": int(sg_polyorder),
+            "sg_window": sg_window,
+            "sg_polyorder": sg_polyorder,
             **(
                 {"preprocessing_methods": list(preprocessing_methods)}
                 if preprocessing_methods is not None
@@ -841,7 +847,7 @@ def preflight_validation_methods(
                     ),
                     "Outer splits": len(splits),
                     "Final grid spacing (cm⁻¹)": spacing,
-                    "Derivative spans on final grid (cm⁻¹)": spans,
+                    "SG spans on final grid (cm⁻¹)": window_spans(cfg, spacing),
                     "Details": split_info.get(
                         "splitter",
                         method,

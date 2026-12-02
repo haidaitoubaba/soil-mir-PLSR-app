@@ -23,7 +23,7 @@ from soil_mir.metrics import (
     grouped_average_frame,
     regression_metrics,
 )
-from soil_mir.general_a_settings import ALGORITHM_VERSION
+from soil_mir.general_a_settings import is_general_a_version
 from soil_mir.preprocessing import transform_preprocessor
 from soil_mir.transforms import back_transform
 
@@ -42,7 +42,7 @@ def _validate_bundle(bundle: dict) -> None:
         raise ValueError(
             "The selected file is not a Soil MIR model bundle."
         )
-    if bundle.get("algorithm_version") == ALGORITHM_VERSION:
+    if is_general_a_version(bundle.get("algorithm_version")):
         required = {"quant2_predictor", "wavenumbers", "response_transform",
                     "response_transform_parameter"}
         if required.difference(bundle) or bundle.get("quant2_predictor") is None:
@@ -578,8 +578,10 @@ def predict_external_dataset(
                 .to_numpy()
             )
     else:
-        file_names = (sorted(spectra_lookup) if bundle.get("algorithm_version") == ALGORITHM_VERSION
-                      else sorted(Path(key).name for key in spectra_lookup))
+        file_names = (
+            sorted(spectra_lookup) if is_general_a_version(bundle.get("algorithm_version"))
+            else sorted(Path(key).name for key in spectra_lookup)
+        )
         sample_ids = np.asarray(file_names, dtype=str)
 
     # CSV scan IDs can contain slashes. Existing path-based callers can still
@@ -603,7 +605,7 @@ def predict_external_dataset(
             f"First missing file: {missing[0]}"
         )
 
-    if bundle.get("algorithm_version") == ALGORITHM_VERSION:
+    if is_general_a_version(bundle.get("algorithm_version")):
         from soil_mir.quant2_training import predict_method_scale
 
         raw = source_rows if source_rows is not None else {
@@ -651,7 +653,7 @@ def predict_external_dataset(
             "Predicted": predicted,
         }
     )
-    if bundle.get("algorithm_version") == ALGORITHM_VERSION:
+    if is_general_a_version(bundle.get("algorithm_version")):
         replicate["Method-scale prediction"] = predicted_transformed
     if measured is not None:
         replicate.insert(
@@ -713,7 +715,7 @@ def predict_opus_directory(
     axis_mode = saved_axis_mode if opus_axis_mode is None else opus_axis_mode
     if axis_mode not in (OPUS_NATIVE, OPUS_LEGACY):
         raise ValueError(f"Unknown OPUS axis mode: {axis_mode}")
-    if bundle.get("algorithm_version") == ALGORITHM_VERSION and axis_mode != saved_axis_mode:
+    if is_general_a_version(bundle.get("algorithm_version")) and axis_mode != saved_axis_mode:
         raise ValueError(f"This General A model was calibrated with {saved_axis_mode}. "
                          "Select Match saved model to apply its recorded OPUS read settings.")
     reference_filenames = (
@@ -722,7 +724,7 @@ def predict_opus_directory(
         else None
     )
     coverage = {}
-    general_a = bundle.get("algorithm_version") == ALGORITHM_VERSION
+    general_a = is_general_a_version(bundle.get("algorithm_version"))
     source_rows = {} if general_a else None
     spectra, raw_wavenumbers, cache_stats = (
         load_external_opus_library(

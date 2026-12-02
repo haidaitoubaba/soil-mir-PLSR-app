@@ -1,6 +1,7 @@
 """Fit, serialize and apply a single-component model from the QUANT2 workflow."""
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from io import BytesIO
 
@@ -10,7 +11,8 @@ from threadpoolctl import threadpool_limits
 
 from soil_mir.io.opus import validate_wavenumbers
 from soil_mir.io.quant2_spectra import acquisition_matrix, read_absorbance
-from soil_mir.quant2 import SUPPORTED, derivative, preprocess, region_slices
+from soil_mir.quant2 import _base, preprocess, region_slices
+from soil_mir.quant2_recipes import RECIPE_VERSION, V1_METHODS, recipe
 
 
 @dataclass
@@ -25,16 +27,36 @@ class Quant2Predictor:
     mean: np.ndarray
     coefficient: np.ndarray
     mean_y: float
+    recipe_version: int = 1
+    recipe_id: str = ""
+
+    @property
+    def spectral_recipe(self):
+        rec = recipe(self.method)
+        if self.recipe_version == 1 and self.method in V1_METHODS:
+            return rec
+        if self.recipe_version in (2, RECIPE_VERSION) and self.recipe_id == rec.identifier:
+            return rec
+        raise ValueError("The saved predictor's preprocessing recipe or version does not match.")
 
     def predict_file(self, path):
         values, axis = read_absorbance(path)
-        window = self.window if self.method >= 7 else None
-        aligned, dx = acquisition_matrix(values[None, :], axis, self.axis, window)
+        rec = self.spectral_recipe
+        window = self.window if rec.uses_window else None
+        aligned, dx = acquisition_matrix(values[None, :], axis, self.axis, window, order=rec.order,
+                                         recipe_version=self.recipe_version)
         return self.predict_prepared(aligned, dx)[0]
 
     def predict_prepared(self, aligned, differentiated):
-        base = differentiated if self.method >= 7 else aligned
-        x, _ = preprocess(base, self.axis, self.regions, self.method, None, self.msc_reference)
+        rec = self.spectral_recipe
+        base = aligned
+        if rec.uses_window:
+            base = (differentiated.get((rec.order, self.window), differentiated.get(rec.order))
+                    if isinstance(differentiated, Mapping) else differentiated)
+            if base is None:
+                raise ValueError(f"Provide prepared SG order {rec.order} for {rec.name}.")
+        x, _ = preprocess(base, self.axis, self.regions, self.method, None, self.msc_reference,
+                          recipe_version=self.recipe_version)
         return self.predict(x)
 
     def predict(self, preprocessed):
@@ -43,7 +65,9 @@ class Quant2Predictor:
 
     def to_bytes(self):
         stream = BytesIO()
-        np.savez_compressed(stream, format_version=1, component=self.component, axis=self.axis,
+        np.savez_compressed(stream, format_version=self.recipe_version,
+                            recipe_id=self.spectral_recipe.identifier,
+                            component=self.component, axis=self.axis,
                             regions=self.regions, method=self.method, window=self.window,
                             rank=self.rank, msc_reference=self.msc_reference, mean=self.mean,
                             coefficient=self.coefficient, mean_y=self.mean_y)
@@ -53,20 +77,25 @@ class Quant2Predictor:
     def from_file(cls, path):
         try:
             with np.load(path, allow_pickle=False) as f:
-                if int(f["format_version"]) != 1:
+                version = int(f["format_version"])
+                if version not in (1, 2, RECIPE_VERSION):
                     raise ValueError("Unsupported QUANT2 predictor version.")
                 model = cls(str(f["component"]), validate_wavenumbers(f["axis"]),
                             tuple(map(tuple, f["regions"])), int(f["method"]), int(f["window"]),
                             int(f["rank"]), f["msc_reference"], f["mean"], f["coefficient"],
-                            float(f["mean_y"]))
+                            float(f["mean_y"]), version,
+                            str(f["recipe_id"]) if version != 1 else "")
+            rec = model.spectral_recipe
             parts = region_slices(model.axis, model.regions)
             width = sum(s.stop - s.start for s in parts)
-            if (model.method not in SUPPORTED or not 1 <= model.rank <= width or model.window < 3
-                    or (model.method >= 7 and model.window > len(model.axis))
-                    or model.window % 2 == 0
+            if (not 1 <= model.rank <= width
+                    or (rec.uses_window and (model.window > len(model.axis) or model.window < 3
+                                            or model.window % 2 == 0))
                     or model.axis[0] <= model.axis[-1] or model.mean.shape != (width,)
                     or model.coefficient.shape != (width,)
-                    or model.msc_reference.shape != ((width,) if model.method == 11 else (0,))
+                    or model.msc_reference.shape != (
+                        (width,) if rec.post == "segment_msc" else (0,)
+                    )
                     or not all(np.isfinite(k).all() for k in
                                (model.mean_y, model.msc_reference, model.mean, model.coefficient))):
                 raise ValueError("Invalid predictor parameters.")
@@ -77,10 +106,8 @@ class Quant2Predictor:
 
 def fit_predictor(model, regions, method, rank, differentiated=None, *, thread_limit=2):
     calibration = model.roles == 0
-    x = model.spectra[calibration]
-    if method >= 7:
-        x = (derivative(x, model.axis, model.smoothing) if differentiated is None
-             else differentiated[calibration])
+    rec = recipe(method)
+    x = _base(model, method, differentiated)[calibration]
     with threadpool_limits(limits=thread_limit, user_api="blas"):
         train, reference = preprocess(x, model.axis, regions, method, slice(None))
         if not 1 <= rank <= min(len(train) - 1, train.shape[1]):
@@ -91,7 +118,8 @@ def fit_predictor(model, regions, method, rank, differentiated=None, *, thread_l
             raise ValueError("The calibration has too few independent PLS components.")
     return Quant2Predictor(model.component, model.axis, tuple(regions), method, model.smoothing,
                            rank, reference if reference is not None else np.empty(0),
-                           train.mean(axis=0), pls.coef_.ravel(), float(y.mean()))
+                           train.mean(axis=0), pls.coef_.ravel(), float(y.mean()),
+                           RECIPE_VERSION, rec.identifier)
 
 
 def calibration_statistics(model, predictor, differentiated=None):
@@ -99,9 +127,8 @@ def calibration_statistics(model, predictor, differentiated=None):
     y = model.reference[calibration].astype(float)
     x = model.spectra[calibration]
     dx = None
-    if predictor.method >= 7:
-        dx = (derivative(x, model.axis, model.smoothing) if differentiated is None
-              else differentiated[calibration])
+    if predictor.spectral_recipe.uses_window:
+        dx = _base(model, predictor.method, differentiated)[calibration]
     residual = y - predictor.predict_prepared(x, dx)
     sse = residual @ residual
     centered = y - y.mean()

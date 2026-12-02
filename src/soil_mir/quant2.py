@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 from contextlib import closing, contextmanager
+from collections.abc import Mapping
+from dataclasses import replace
 import hashlib
 import json
 from pathlib import Path
@@ -12,7 +14,10 @@ import pandas as pd
 from scipy.signal import savgol_filter
 from threadpoolctl import threadpool_limits
 
-from soil_mir.io.quant2 import PREPROCESSING
+from soil_mir.quant2_recipes import (
+    NATIVE_STAGE_PRECISION_VERSION, RECIPES, RECIPE_VERSION, effective_smoothing_window,
+    recipe, search_window_groups,
+)
 from soil_mir.quant2_cv import (
     Validation, rank_from_press, validate_matrix, validate_with_plan, validation_plan,
 )
@@ -23,18 +28,33 @@ __all__ = ["SUPPORTED", "Validation", "derivative", "format_regions", "general_a
            "validate_matrix", "validate_method", "validate_selection"]
 
 
-SUPPORTED = (0, 3, 7, 9, 10, 11)
+SUPPORTED = tuple(sorted(RECIPES))
 
 
-def derivative(spectra, axis, window):
+def derivative(spectra, axis, window, order=1, *, recipe_version=RECIPE_VERSION):
+    """Quadratic full-grid SG. Order zero interpolates the ends on the absorbance scale."""
+    if order not in (0, 1, 2):
+        raise ValueError("The SG order must be 0, 1 or 2.")
     if window < 3 or window % 2 != 1 or window > len(axis):
         raise ValueError("Choose an odd smoothing window that fits the spectrum.")
     delta = (axis[-1] - axis[0]) / (len(axis) - 1)
     if delta >= 0 or not np.allclose(np.diff(axis), delta, rtol=1e-6, atol=1e-9):
         raise ValueError("QUANT2 needs an evenly spaced, descending wavenumber grid.")
-    data = savgol_filter(np.asarray(spectra, dtype=float), window, 2, deriv=1, axis=1,
-                         delta=delta, mode="nearest")
+    spectra = np.asarray(spectra, dtype=float)
+    if order == 0:
+        return savgol_filter(spectra, window, 2, axis=1, mode="interp")
     half = window // 2
+    if order == 2 and recipe_version >= NATIVE_STAGE_PRECISION_VERSION:
+        # Native QUANT2 stores its quadratic filter on the dimensionless point grid.
+        squared = np.arange(-half, half + 1, dtype=float) ** 2
+        s2, s4 = squared.sum(), squared @ squared
+        weights = 2 * (window * squared - s2) / (window * s4 - s2 * s2)
+        weights = weights.astype(np.float32).astype(float)
+        data = np.empty(spectra.shape, dtype=np.float32)
+        for i, row in enumerate(spectra):
+            data[i, half:-half] = np.correlate(row, weights, mode="valid") / (delta * delta)
+    else:
+        data = savgol_filter(spectra, window, 2, deriv=order, axis=1, delta=delta, mode="nearest")
     data[:, :half] = data[:, half:half + 1]
     data[:, -half:] = data[:, -half - 1:-half]
     return data
@@ -77,16 +97,26 @@ def search_bounds(axis, high, low):
     return float(axis[part.start]), float(axis[part.stop - 1])
 
 
-def preprocess(base, axis, regions, method, calibration, msc_reference=None):
+def preprocess(base, axis, regions, method, calibration, msc_reference=None,
+               *, recipe_version=RECIPE_VERSION):
     """The derivative, when selected, is already on the complete input grid."""
-    if method not in SUPPORTED:
-        raise ValueError(f"Unsupported QUANT2 preprocessing code {method}.")
+    rec = recipe(method)
+    rule = rec.post
     segments = region_slices(axis, regions)
     bands = [np.asarray(base[:, s], dtype=float) for s in segments]
     reference = None
-    if method == 11:
-        reference = (np.concatenate([b[calibration].mean(axis=0) for b in bands])
-                     if msc_reference is None else np.asarray(msc_reference))
+    if rule == "segment_msc":
+        native_precision = (rec.native_msc_precision
+                            and recipe_version >= NATIVE_STAGE_PRECISION_VERSION)
+        if msc_reference is not None:
+            reference = np.asarray(msc_reference, dtype=float)
+        elif native_precision:
+            reference = np.concatenate([
+                np.asarray(b[calibration], dtype=np.float32, order="C").mean(axis=0)
+                for b in bands
+            ]).astype(float)
+        else:
+            reference = np.concatenate([b[calibration].mean(axis=0) for b in bands])
         offset = 0
         for j, band in enumerate(bands):
             ref = reference[offset:offset + band.shape[1]]
@@ -99,14 +129,15 @@ def preprocess(base, axis, regions, method, calibration, msc_reference=None):
             slopes = centered @ centered_ref / norm
             if np.any(np.abs(slopes) < 1e-14):
                 raise ValueError("MSC has a zero slope in a selected region.")
-            bands[j] = centered / slopes[:, None] + ref.mean()
-    elif method == 9:
+            corrected = centered / slopes[:, None] + ref.mean()
+            bands[j] = corrected.astype(np.float32).astype(float) if native_precision else corrected
+    elif rule == "segment_sls":
         for j, (band, segment) in enumerate(zip(bands, segments)):
             coord = axis[segment] - axis[segment].mean()
             centered = band - band.mean(axis=1, keepdims=True)
             bands[j] = centered - np.outer((centered @ coord) / (coord @ coord), coord)
     matrix = np.concatenate(bands, axis=1)
-    if method in (3, 10):
+    if rule == "concatenated_l2":
         matrix -= matrix.mean(axis=1, keepdims=True)
         norms = np.linalg.norm(matrix, axis=1)
         if np.any(norms == 0):
@@ -125,11 +156,20 @@ def rpd_from_differences(reference, differences):
 
 
 def _base(model, method, differentiated):
-    if method < 7:
+    order = recipe(method).order
+    if order is None:
         return model.spectra
+    if isinstance(differentiated, Mapping):
+        if (order, model.smoothing) in differentiated:
+            return differentiated[order, model.smoothing]
+        if order in differentiated:
+            return differentiated[order]
+        raise ValueError(f"Missing prepared SG order {order} on the full acquisition grid.")
     if differentiated is not None:
+        if order != 1:
+            raise ValueError(f"Supply an order-keyed mapping for prepared SG order {order}.")
         return differentiated
-    return derivative(model.spectra, model.axis, model.smoothing)
+    return derivative(model.spectra, model.axis, model.smoothing, order)
 
 
 def validate_selection(model, regions, method, max_rank, differentiated=None, *, plan=None):
@@ -253,14 +293,71 @@ def _rank_summary(validation):
 def general_a(model, high, low, methods, max_rank, progress=None, differentiated=None,
               *, plan=None, excluded=None, return_paths=False, thread_limit=2,
               candidate_cache=None):
-    """Search masks in OPUS order. Optionally return the complete rank-by-trial table."""
+    """Apply the global requested width to each recipe, retaining actual native trial order."""
     methods = tuple(methods)
     if not methods or len(set(methods)) != len(methods) or not set(methods) <= set(SUPPORTED):
         raise ValueError("Choose unique supported preprocessing methods.")
-    if any(m >= 7 for m in methods):
-        differentiated = _base(model, 7, differentiated)
+    requested = model.smoothing
+    groups, references = search_window_groups(methods, (requested,), requested)
+    windowed = any(recipe(code).uses_window for code in methods)
+    tables, curves, count = [], [], 0
     if plan is None:
         plan = validation_plan(model.reference, model.roles, model.groups, model.test_set)
+
+    def report(i, name, score):
+        progress(count + i, name, score)
+
+    for _, effective, codes in groups:
+        roster = model if effective == requested else replace(model, smoothing=effective)
+        filtered = differentiated
+        if isinstance(differentiated, Mapping):
+            filtered = {}
+            for order in {recipe(code).order for code in codes if recipe(code).uses_window}:
+                coordinate = (order, effective)
+                if coordinate in differentiated:
+                    filtered[order] = differentiated[coordinate]
+                elif effective == requested and order in differentiated:
+                    filtered[order] = differentiated[order]
+                else:
+                    raise ValueError(f"Provide prepared SG order and effective width {coordinate}.")
+        result = _general_a_effective(
+            roster, high, low, codes, max_rank, report if progress else None, filtered,
+            plan=plan, excluded=excluded, return_paths=return_paths,
+            thread_limit=thread_limit, candidate_cache=candidate_cache,
+        )
+        table, path = result if return_paths else (result, None)
+        mark_requested_windows(table, requested, references, windowed)
+        table["Trial"] += count
+        tables.append(table)
+        if path is not None:
+            mark_requested_windows(path, requested, references, windowed)
+            path["Trial"] += count
+            curves.append(path)
+        count += len(table)
+    trials = pd.concat(tables, ignore_index=True) if len(tables) > 1 else tables[0]
+    if return_paths:
+        return trials, pd.concat(curves, ignore_index=True) if len(curves) > 1 else curves[0]
+    return trials
+
+
+def mark_requested_windows(frame, requested, references, windowed):
+    frame["Requested smoothing points"] = requested if windowed else None
+    frame["Effective smoothing points"] = frame["Smoothing points"]
+    frame["Requested windows"] = [
+        tuple(references[code, effective_smoothing_window(code, requested)]) if windowed else ()
+        for code in frame["Method code"]
+    ]
+
+
+def _general_a_effective(model, high, low, methods, max_rank, progress, differentiated,
+                         *, plan, excluded, return_paths, thread_limit, candidate_cache):
+    """Search masks in OPUS order. Optionally return the complete rank-by-trial table."""
+    methods = tuple(methods)
+    filtered = {}
+    for code in methods:
+        order = recipe(code).order
+        if order is not None and order not in filtered:
+            filtered[order] = _base(model, code, differentiated)
     # Invalid search bounds apply to the whole run, not to an individual trial.
     regions_for_mask(model.axis, high, low, 1023)
     records, curves = [], []
@@ -276,7 +373,9 @@ def general_a(model, high, low, methods, max_rank, progress=None, differentiated
             points = sum(stop - start + 1 for start, stop in spans)
         except ValueError as exc:
             geometry_error = str(exc)
-        key = ((candidate_cache[1] if candidate_cache else ""), int(model.smoothing),
+        rec = recipe(method)
+        window = int(model.smoothing) if rec.uses_window else 0
+        key = (f"recipes-{RECIPE_VERSION}:{candidate_cache[1]}" if candidate_cache else "", window,
                int(method), int(mask))
         summary = _read_checkpoint(database, key)
         if summary is None:
@@ -284,15 +383,18 @@ def general_a(model, high, low, methods, max_rank, progress=None, differentiated
             if not geometry_error:
                 try:
                     validation = validate_selection(model, regions, method, max_rank,
-                                                    differentiated, plan=plan)
+                                                    filtered, plan=plan)
                     summary = _rank_summary(validation)
                 except ValueError as exc:
                     summary["reason"] = str(exc)
             _write_checkpoint(database, key, summary)
         rank, path, reason = summary["rank"], summary["path"], summary["reason"]
         score = path[rank - 1]["rmse"] if rank is not None else np.inf
-        row = {"Trial": len(records) + 1, "Mask": mask, "Preprocessing": PREPROCESSING[method],
-               "Smoothing points": model.smoothing, "Points": points,
+        row = {"Trial": len(records) + 1, "Mask": mask, "Preprocessing": rec.label,
+               "Recipe ID": rec.identifier,
+               "Recipe origin": "OPUS" if rec.native else "App extension",
+               "Smoothing applicable": rec.uses_window,
+               "Smoothing points": window if rec.uses_window else None, "Points": points,
                "Regions (cm-1)": format_regions(regions), "Rank": rank, model.error_label: score,
                "Method code": method, "Parent Mask": parent, "Accepted": False,
                "Channel Intervals": spans, "Regions": regions, "Windows Retained": mask.bit_count(),
@@ -316,7 +418,7 @@ def general_a(model, high, low, methods, max_rank, progress=None, differentiated
                     "Error": result["error"],
                 })
         if progress:
-            progress(len(records), PREPROCESSING[method], score)
+            progress(len(records), rec.label, score)
         return score, row
 
     with _candidate_database(candidate_cache) as database, threadpool_limits(

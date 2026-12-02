@@ -13,10 +13,12 @@ import streamlit as st
 
 from soil_mir.ui_navigation import tile_button
 from soil_mir.ui_qc_source import (
-    applied_directory, canonical_directory, choose_source, completed_batch, effective_directory,
-    guard_source, invalidate_source, source_mode,
+    applied_directory, automatic_qc_output, canonical_directory, choose_source, completed_batch,
+    default_qc_output, effective_directory, guard_source, invalidate_source, source_mode,
 )
-from soil_mir.ui_state import remember_widget, request_section, reset_remembered, section_navigation
+from soil_mir.ui_state import (
+    browse_button, remember_widget, request_section, reset_remembered, section_navigation,
+)
 
 from soil_mir.io.spectra import csv_identities
 from soil_mir.qc import match_filename, plan_completeness
@@ -188,9 +190,23 @@ if section == "Setup":
     stale = guard_source(state, directory)
     if stale:
         st.warning(f"{stale} Run QC again before reviewing, exporting or freezing.")
-    if directory.strip() and not st.session_state.get("rc6_value_qc_output"):
-        reset_remembered("qc_output", str(Path(directory).expanduser().parent / "Spectral_QC"))
-    output = remember_widget(st, "text_input", "QC output directory", key="qc_output")
+    text_col, browse_col, reset_col = st.columns([5, 1, 1.4], vertical_alignment="bottom")
+    selected = browse_button(browse_col, key="qc_browse_output", kind="directory",
+                             prompt="Choose the QC output directory")
+    if selected is not None:
+        state.qc_output_manual = True
+        reset_remembered("qc_output", str(selected))
+    if reset_col.button("Use default", key="qc_default_output"):
+        state.qc_output_manual = False
+    if automatic_qc_output(state, directory):
+        default = default_qc_output(directory)
+        if state.get("rc6_value_qc_output") != default:
+            reset_remembered("qc_output", default)
+    output = remember_widget(
+        text_col, "text_input", "QC output directory", key="qc_output",
+        on_change=lambda: state.update(qc_output_manual=True),
+        help="The default follows the spectra source. A custom folder is kept for future batches.",
+    )
     batch_label = remember_widget(st, "text_input", "Lab / instrument / batch label (optional)",
                                   key="qc_batch_label")
     mapping = None
@@ -761,9 +777,8 @@ elif section == "Diagnostics":
                                   default=filenames, key=f"qc_plot_{sample}")
         st.subheader("Spectral visualization")
         st.caption(
-            "Preview only. QC classification always uses raw absorbance. MSC uses the mean "
-            "of all aligned replicates in the selected sample, not only visible curves. "
-            "SG derivatives follow the modeling convention (per spectral point)."
+            "QC classification uses raw absorbance. Display derivatives are per spectral point. "
+            "The MSC preview uses the mean of all aligned replicates of the selected sample."
         )
         method = remember_widget(
             st, "selectbox", "Display preprocessing", key="qc_preview_method",
@@ -1139,23 +1154,37 @@ elif section == "Export":
         options=["Keep", "Exclude", "Rescan required", "Pending review"],
         default=["Keep"],
     )
+    destination_col, browse_col, reset_col = st.columns([5, 1, 2], vertical_alignment="bottom")
+    selected = browse_button(browse_col, key="qc_browse_export", kind="directory",
+                             prompt="Choose a parent folder for this export")
+    if selected is not None:
+        state.qc_export_parent = str(selected)
+    if reset_col.button("Use QC default", key="qc_default_export"):
+        state.pop("qc_export_parent", None)
+    export_parent = Path(state.get("qc_export_parent", output)).expanduser()
+    destination_col.caption(f"Export parent: {export_parent}")
     try:
         export_rows = decision_export_rows(
             tables["File QC"], st.session_state.qc_reviews, export_choices
         ) if export_choices else []
-        st.write(f"{len(export_rows)} spectra selected for copying.")
+        count = len(export_rows)
+        st.write(f"{count} {'spectrum' if count == 1 else 'spectra'} selected for copying.")
         if st.button("Export selected spectra", disabled=not export_rows):
             try:
                 target, count = export_decision_spectra(
                     data, tables, st.session_state.qc_reviews, export_choices,
-                    Path(output).expanduser() / f"QC_Spectra_{timestamp}", criteria,
+                    export_parent / f"QC_Spectra_{timestamp}", criteria,
                 )
                 st.session_state.qc_export_folder = str(target)
-                st.success(f"Exported {count} spectra to {target}")
+                state.pop("qc_export_parent", None)
+                state.qc_export_notice = f"Exported {count} spectra to {target}"
+                st.rerun()
             except (OSError, ValueError) as exc:
                 st.error(f"Export failed: {exc}")
     except ValueError as exc:
         st.error(str(exc))
+    if "qc_export_notice" in state:
+        st.success(state.pop("qc_export_notice"))
     if st.session_state.get("qc_export_folder"):
         st.code(st.session_state.qc_export_folder)
         if st.button("Open exported spectra folder"):

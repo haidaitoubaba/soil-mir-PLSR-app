@@ -1,5 +1,5 @@
 from soil_mir.ui_qc_source import (
-    applied_directory, choose_source, completed_batch, effective_directory,
+    applied_directory, choose_source, completed_batch, current_frozen_path, effective_directory,
     guard_source, record_data_inspection, source_mode,
 )
 
@@ -69,6 +69,17 @@ def test_explicit_independent_without_data_stays_independent(tmp_path):
     record_data_inspection(state, tmp_path)
     assert source_mode(state) == "independent"
     assert not effective_directory(state)
+
+
+def test_only_current_batch_offers_its_frozen_selection(tmp_path):
+    spectra = tmp_path / "spectra"
+    frozen = tmp_path / "selection.json"
+    frozen.write_text("{}", encoding="utf-8")
+    state = {"qc_config": (str(spectra),), "qc_frozen": str(frozen)}
+    assert current_frozen_path(state, spectra) == str(frozen)
+    assert current_frozen_path(state, tmp_path / "other") is None
+    state["rc7_qc_stale_reason"] = "Changed inventory"
+    assert current_frozen_path(state, spectra) is None
 
 
 def test_missing_link_never_falls_back_to_independent(tmp_path):

@@ -13,7 +13,7 @@ from soil_mir.io.scan_sources import reference_keys
 from soil_mir.io.spectra import list_spectrum_names, source_path
 from soil_mir.services.model_catalog import list_model_catalog, model_file_identity
 from soil_mir.ui_models import render_model_preview, select_catalog_model
-from soil_mir.general_a_settings import ALGORITHM_VERSION
+from soil_mir.general_a_settings import is_general_a_version
 from soil_mir.ui_state import remember_widget, request_section, reset_remembered, section_navigation
 
 from soil_mir.plotting import (
@@ -76,6 +76,7 @@ def clear_model():
     state.pop("soil_mir_predict_selected_history_model", None)
     state.pop("rc6_predict_model_identity", None)
     state.pop("rc6_predict_saved_axis", None)
+    state.pop("predict_saved_rank", None)
 
 
 def apply_model(path, preview, entry=None):
@@ -85,8 +86,9 @@ def apply_model(path, preview, entry=None):
         invalidate_compatibility()
     state.rc6_predict_model_identity = active
     state.soil_mir_predict_model_input = signature[0]
+    state.predict_saved_rank = preview["fields"]["PLS rank"]
     state.rc6_predict_saved_axis = (
-        preview.get("opus_axis_mode") if preview.get("algorithm_version") == ALGORITHM_VERSION
+        preview.get("opus_axis_mode") if is_general_a_version(preview.get("algorithm_version"))
         else None
     )
     if entry:
@@ -146,7 +148,7 @@ if section == "Model":
         incoming = True
     if state.pop("rc6_predict_selection_removed", False):
         st.warning("The selected saved model was removed. Select another model explicitly.")
-    if state.get("rc6_predict_model_identity") and not active_model_available():
+    if not incoming and state.get("rc6_predict_model_identity") and not active_model_available():
         clear_model()
         st.warning("The model file changed or is missing. Preview and select it again.")
     source = remember_widget(
@@ -176,7 +178,14 @@ if section == "Model":
             if old_record.get("id"):
                 matches = [item for item in matches if item["id"] == old_record["id"]]
             if len(matches) == 1:
-                preferred = matches[0]
+                expected = old_record.get("handoff_sha256")
+                try:
+                    if expected and model_file_identity(target)[-1] != expected:
+                        raise ValueError("The model file changed during handoff.")
+                    preferred = matches[0]
+                except (OSError, ValueError) as exc:
+                    clear_model()
+                    st.error(str(exc))
             else:
                 clear_model()
                 st.warning("The exact model from the other page is unavailable in this library.")
@@ -222,7 +231,8 @@ if section == "Model":
             if preview is not None and st.button("Use selected model file"):
                 apply_model(path, preview)
     if active_model_available():
-        st.success(f"Active model: {state.soil_mir_predict_model_input}")
+        st.success(f"Active model · rank {state.get('predict_saved_rank', '—')} · "
+                   f"{state.soil_mir_predict_model_input}")
         if st.button("Continue to Input Data"):
             request_section("predict", "Input Data")
             st.rerun()
@@ -238,8 +248,8 @@ if not active_model_available() and section != "Results":
 model_path = state.get("soil_mir_predict_model_input", "")
 history_model = state.get("soil_mir_predict_selected_history_model") or {}
 if model_path:
-    st.caption(f"Model: {history_model.get('run_label') or model_path} | "
-               f"{history_model.get('property', '')} / {history_model.get('variant', '')}")
+    st.caption(f"Model: {model_path} · rank {state.get('predict_saved_rank', '—')} · "
+               f"{history_model.get('property', '')} {history_model.get('variant', '')}")
 
 if section == "Input Data":
     spectra_dir = path_widget(

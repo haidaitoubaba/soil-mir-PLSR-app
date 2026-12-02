@@ -16,7 +16,7 @@ from sklearn.model_selection import (
     StratifiedShuffleSplit,
 )
 from threadpoolctl import threadpool_limits
-from soil_mir.general_a_settings import ALGORITHM_VERSION, split_design_config
+from soil_mir.general_a_settings import ALGORITHM_VERSION, is_general_a_version, split_design_config
 
 from soil_mir.metrics import (
     grouped_average_frame,
@@ -532,7 +532,7 @@ def run_outer_fold(
         )
     )
 
-    if model.get("algorithm_version") == ALGORITHM_VERSION:
+    if is_general_a_version(model.get("algorithm_version")):
         from soil_mir.quant2_training import predict_method_scale
         from soil_mir.transforms import back_transform
 

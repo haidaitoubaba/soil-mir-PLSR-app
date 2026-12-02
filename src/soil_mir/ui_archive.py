@@ -4,13 +4,21 @@ from pathlib import Path
 import joblib
 import streamlit as st
 
-from soil_mir.general_a_settings import GENERAL_A_METHODS, SMOOTHING_WINDOWS
+from soil_mir.general_a_settings import (
+    GENERAL_A_METHODS, SMOOTHING_WINDOWS, method_option_label, uses_window,
+)
 from soil_mir.io.quant2 import companion_file, load_quant2
+from soil_mir.ui_state import browse_button, show_effective_windows
 
 
 def archive_input():
     with st.expander("OPUS QUANT2 method archive"):
-        path = st.text_input("Method file (.q2)", key="archive_method_path")
+        text_col, browse_col = st.columns([5, 1], vertical_alignment="bottom")
+        chosen = browse_button(browse_col, key="archive_browse_method", kind="file",
+                               prompt="Choose the OPUS QUANT2 method (.q2)")
+        if chosen is not None:
+            st.session_state.archive_method_path = str(chosen)
+        path = text_col.text_input("Method file (.q2)", key="archive_method_path")
         if not path.strip():
             return
         from soil_mir.services.quant2_archive import (
@@ -42,30 +50,49 @@ def archive_input():
             "The matching .q2v provides the saved validation. "
             "An available .q2o supplies the historical search table."
         )
-        with st.form("archive_calibration"):
+        with st.container():
             action = st.radio(
                 "Calibration operation", ["Reconstruct saved method", "Run General A"]
             )
-            folder = st.text_input("Original acquisition folder (leave empty for embedded grid)")
+            search = action == "Run General A"
+            text_col, browse_col = st.columns([5, 1], vertical_alignment="bottom")
+            chosen = browse_button(browse_col, key="archive_browse_folder", kind="directory",
+                                   prompt="Choose the original acquisition folder")
+            if chosen is not None:
+                st.session_state.archive_acquisition_folder = str(chosen)
+            folder = text_col.text_input(
+                "Original acquisition folder (optional)", key="archive_acquisition_folder"
+            ).strip()
+            st.caption(f"Calibration source: {folder}" if folder
+                       else "Calibration source: spectra embedded in the method.")
             transform = st.selectbox(
                 "Inverse transform for prediction", ["none", "sqrt", "log", "log10", "cbrt"]
             )
             candidates = st.multiselect(
-                "Search preprocessing", GENERAL_A_METHODS, default=list(GENERAL_A_METHODS[:4])
+                "Search preprocessing", GENERAL_A_METHODS, default=list(GENERAL_A_METHODS[:4]),
+                format_func=method_option_label, disabled=not search,
             )
             a, b = st.columns(2)
-            low = a.number_input("Search minimum (cm⁻¹)", value=default_low, format="%.8f")
-            high = b.number_input("Search maximum (cm⁻¹)", value=default_high, format="%.8f")
+            low = a.number_input("Search minimum (cm⁻¹)", value=default_low, format="%.8f",
+                                 disabled=not search)
+            high = b.number_input("Search maximum (cm⁻¹)", value=default_high, format="%.8f",
+                                  disabled=not search)
             points = st.selectbox(
                 "Search smoothing points",
                 sorted(set(SMOOTHING_WINDOWS) | {method.smoothing}),
                 index=sorted(set(SMOOTHING_WINDOWS) | {method.smoothing}).index(method.smoothing),
+                disabled=not search or not any(uses_window(name) for name in candidates),
             )
-            rank = st.number_input("Search maximum rank", 1, 50, min(len(method.rmse), 50))
+            if search:
+                show_effective_windows(candidates, [points])
+            rank = st.number_input("Search maximum rank", 1, 50, min(len(method.rmse), 50),
+                                   disabled=not search)
             override = st.number_input(
-                "Rank to save after search (0 uses recommendation)", 0, 50, 0
+                "Rank to save after search (0 uses recommendation)", 0, 50, 0, disabled=not search
             )
-            submit = st.form_submit_button("Build from archive")
+            submit = st.button("Build from archive")
+        identity += (folder, action, transform, tuple(candidates), low, high,
+                     points, rank, override)
         if submit:
             try:
                 bundle, table = rebuild_method(

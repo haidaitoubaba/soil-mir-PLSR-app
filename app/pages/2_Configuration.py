@@ -5,11 +5,14 @@ from copy import deepcopy
 
 import streamlit as st
 
-from soil_mir.ui_state import section_navigation
+from soil_mir.ui_state import section_navigation, show_effective_windows
 
 from soil_mir.general_a_settings import (
     GENERAL_A_METHODS,
     SMOOTHING_WINDOWS,
+    method_option_label,
+    method_support_table,
+    uses_window,
     validate_training_options,
 )
 from soil_mir.config import (
@@ -219,6 +222,11 @@ def draft(config_key):
     return st.session_state[PROFILE_WIDGET_KEYS[config_key]]
 
 
+def selected_methods_use_window():
+    return any(uses_window(name) for name in draft("soil_mir_preprocessing_methods")
+               if name in GENERAL_A_METHODS)
+
+
 st.session_state["cfg_selected_properties"] = [
     prop for prop in draft("soil_mir_selected_properties") if prop in available_properties
 ]
@@ -228,9 +236,19 @@ if legacy_windows != 10 or legacy_tolerance != 0:
     st.info(f"The loaded settings used {legacy_windows} initial intervals and "
             f"{legacy_tolerance:g}% RMSE tolerance. New fits start with ten intervals and "
             "choose rank from the PRESS curve. The saved model keeps its original recipe.")
-if draft("soil_mir_sg_polyorder") != 2:
+if selected_methods_use_window() and draft("soil_mir_sg_polyorder") != 2:
     st.warning("The loaded derivative polynomial order requires a replacement. "
                "Select quadratic order on the Preprocessing tab to use these settings.")
+
+loaded_methods = st.session_state.get("loaded_profile_preprocessing")
+if loaded_methods and section in ("Profiles", "Preprocessing"):
+    profile, names = loaded_methods
+    with st.expander(f"Preprocessing from saved profile · {profile}"):
+        st.dataframe([
+            {"Saved method": name, "New training": method_option_label(name),
+             "Action": "Available" if name in GENERAL_A_METHODS else "Replace before training"}
+            for name in names
+        ], hide_index=True)
 
 if section == "Profiles" and output_dir:
     with st.expander("Saved configuration profiles"):
@@ -284,6 +302,9 @@ if section == "Profiles" and output_dir:
                         allowed.setdefault(
                             "soil_mir_preprocessing_methods",
                             list(LEGACY_PREPROCESSING_NAMES),
+                        )
+                        st.session_state.loaded_profile_preprocessing = (
+                            selected_profile, list(allowed["soil_mir_preprocessing_methods"])
                         )
                         st.session_state.update(
                             allowed
@@ -566,18 +587,28 @@ elif section == "Validation":
 elif section == "Preprocessing":
     st.subheader("General A preprocessing")
     prior_methods = draft("soil_mir_preprocessing_methods")
+    support = {row["Method"]: row for row in method_support_table()}
     options = list(dict.fromkeys([*GENERAL_A_METHODS, *prior_methods]))
-    cfg_widget(
+    selected = cfg_widget(
         st,
         "multiselect",
         "Preprocessing methods to compare",
         options,
         key=PROFILE_WIDGET_KEYS["soil_mir_preprocessing_methods"],
-        format_func=lambda m: m if m in GENERAL_A_METHODS else f"{m} (legacy, replace)",
+        format_func=method_option_label,
     )
+    unavailable = [name for name in selected if name not in GENERAL_A_METHODS]
+    if unavailable:
+        st.warning("Remove or replace unavailable saved choices before training: "
+                   + ", ".join(unavailable))
+    if any(support.get(name, {}).get("Status") == "Verified App extension" for name in selected):
+        st.caption("This candidate set includes App extensions in the General A search.")
+    with st.expander("Preprocessing support in this version"):
+        st.dataframe(method_support_table(), hide_index=True)
+    window_applicable = selected_methods_use_window()
     current_window = draft("soil_mir_sg_window")
     old_order = draft("soil_mir_sg_polyorder")
-    if old_order != 2:
+    if window_applicable and old_order != 2:
         cfg_widget(
             st,
             "selectbox",
@@ -593,23 +624,27 @@ elif section == "Preprocessing":
         "Savitzky–Golay window",
         windows,
         key=PROFILE_WIDGET_KEYS["soil_mir_sg_window"],
+        disabled=not window_applicable,
         format_func=lambda n: (
             f"{n} points" if n in SMOOTHING_WINDOWS else f"{n} points (legacy, replace)"
         ),
     )
-    cfg_widget(
+    additional_windows = cfg_widget(
         st,
         "multiselect",
         "Additional smoothing windows to compare",
         sorted(set(windows) | set(draft("soil_mir_sg_windows"))),
         key=PROFILE_WIDGET_KEYS["soil_mir_sg_windows"],
+        disabled=not window_applicable,
         help="Each window runs a complete General A search inside each training set.",
     )
-    st.caption(
-        "The first derivative uses a quadratic polynomial on the full spectral grid. "
-        "Run preflight displays the spacing and physical span of the selected windows. "
-        "Raw spectra and SNV use the measured intensities."
-    )
+    if window_applicable:
+        st.caption("Smoothing and derivatives use the working grid before region selection. "
+                   "Window lengths are in spectral points.")
+        show_effective_windows([name for name in selected if name in GENERAL_A_METHODS],
+                               [sg_window, *additional_windows])
+    elif selected and not unavailable:
+        st.caption("Window length does not apply to the selected methods. Each is searched once.")
 
 elif section == "Advanced":
     max_rank = cfg_widget(
@@ -787,12 +822,13 @@ def current_values() -> dict:
 
 
 def validate_current_configuration() -> dict:
+    sg_settings = ({"sg_window": int(sg_window), "sg_polyorder": int(sg_polyorder)}
+                   if selected_methods_use_window() else {})
     spectral = SpectralConfig(
         wn_min=float(wn_range[0]),
         wn_max=float(wn_range[1]),
         exclude_co2=exclude_co2,
-        sg_window=int(sg_window),
-        sg_polyorder=int(sg_polyorder),
+        **sg_settings,
     )
     validation = ValidationConfig(
         methods=tuple(validation_methods),

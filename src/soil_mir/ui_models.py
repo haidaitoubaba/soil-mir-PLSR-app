@@ -114,8 +114,16 @@ def render_model_preview(path, entry, key, *, automatic=False):
 
 
 def use_in_predict(entry):
+    try:
+        digest = model_file_identity(entry["path"])[-1]
+    except (OSError, ValueError) as exc:
+        st.error(f"Model unavailable: {exc}")
+        return
+    if entry.get("model_sha256") and digest != entry["model_sha256"]:
+        st.error("The selected model no longer matches the file recorded for this run.")
+        return
     st.session_state.soil_mir_predict_model_input = entry["path"]
-    st.session_state.soil_mir_predict_selected_history_model = dict(entry)
+    st.session_state.soil_mir_predict_selected_history_model = dict(entry, handoff_sha256=digest)
     st.session_state.rc6_predict_root = entry["root"]
     st.session_state.soil_mir_predict_output_input = str(Path(entry["root"]))
     st.session_state.rc6_predict_incoming = True

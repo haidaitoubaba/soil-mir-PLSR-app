@@ -11,14 +11,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
-
-
-PREPROCESSING = (
-    "None", "Constant offset", "Straight line subtraction", "Vector normalization (SNV)",
-    "Min-max normalization", "MSC", "Internal standard", "First derivative",
-    "Second derivative", "First derivative + straight line", "First derivative + SNV",
-    "First derivative + MSC",
-)
+from soil_mir.quant2_recipes import NATIVE_NAMES as PREPROCESSING
 
 
 def _check(condition, message):

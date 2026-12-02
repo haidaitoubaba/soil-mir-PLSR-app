@@ -15,7 +15,7 @@ from soil_mir.plotting import (
     residual_distribution_figure,
     residual_figure,
 )
-from soil_mir.general_a_settings import ALGORITHM_VERSION
+from soil_mir.general_a_settings import is_general_a_version
 from soil_mir.regions import (
     build_tolerance_comparison,
 )
@@ -194,7 +194,9 @@ def _general_a_metadata(model):
               "requested_max_rank", "effective_max_rank", "rank_limit_reason", "selected_sg_window",
               "sg_windows", "response_transform", "response_transform_parameter", "fold_lambdas",
               "scoring_scale", "scoring_unit", "smoothing_applicable", "grid_step_cm1",
-              "selected_regions_cm1")
+              "selected_regions_cm1", "preprocessing_recipe_id", "preprocessing_recipe_version",
+              "preprocessing_origin", "contains_app_extensions", "requested_sg_windows",
+              "selected_requested_sg_window")
     return {key: model[key] for key in fields if key in model}
 
 
@@ -275,7 +277,7 @@ def export_validation_result(
     tolerance_comparison = result.get(
         "tolerance_comparison"
     )
-    is_general_a = result["final_model"].get("algorithm_version") == ALGORITHM_VERSION
+    is_general_a = is_general_a_version(result["final_model"].get("algorithm_version"))
     if not is_general_a and tolerance_comparison is None:
         tolerance_comparison = build_tolerance_comparison(
             result["final_search"],
