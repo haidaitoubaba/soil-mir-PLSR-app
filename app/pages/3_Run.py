@@ -286,10 +286,10 @@ if section == "Summary":
             st.switch_page("pages/4_Results.py")
     st.stop()
 
-if st.session_state.get("rc6_configuration_dirty") and not st.session_state.get(
-    "soil_mir_resume_run_dir"
-):
-    st.warning("Configuration has unapplied edits. Validate and save it before a new run.")
+if st.session_state.get("rc6_configuration_dirty"):
+    st.warning(
+        "Select properties and validation methods, then validate and save Configuration."
+    )
     st.stop()
 if (st.session_state.get("rc6_data_applied_paths") is not None and
         st.session_state.get("rc6_data_draft") != st.session_state.get("rc6_data_applied_paths")):
@@ -311,7 +311,7 @@ missing = [
 ]
 if missing:
     st.warning(
-        "Inspect the inputs in Modeling Data and save Configuration first."
+        "Inspect Modeling Data, select properties and validation methods, and save Configuration."
     )
     st.stop()
 

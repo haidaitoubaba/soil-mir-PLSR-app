@@ -23,7 +23,6 @@ from soil_mir.plotting import (
 )
 from soil_mir.services.local_paths import (
     choose_local_path,
-    load_path_preferences,
     open_local_folder,
 )
 from soil_mir.services.prediction import (
@@ -48,17 +47,13 @@ def _safe_name(value: str) -> str:
     return cleaned.strip("_") or "prediction"
 
 
-preferences = load_path_preferences()
-
 state = st.session_state
 section = section_navigation("predict")
 for key, value in {
     "soil_mir_predict_model_input": "",
     "soil_mir_predict_spectra_input": "",
-    "soil_mir_predict_reference_input": preferences.get("reference_excel", ""),
-    "soil_mir_predict_output_input": state.get(
-        "soil_mir_output_dir", preferences.get("output_dir", "")
-    ),
+    "soil_mir_predict_reference_input": "",
+    "soil_mir_predict_output_input": "",
 }.items():
     state.setdefault(key, value)
 
@@ -97,7 +92,12 @@ def apply_model(path, preview, entry=None):
         state.pop("soil_mir_predict_selected_history_model", None)
 
 
-def path_widget(label, key, *, kind, prompt, placeholder):
+def path_widget(label, key, *, kind, prompt, placeholder, reuse_project_results=False):
+    if reuse_project_results:
+        project_results = state.get("soil_mir_output_dir", "")
+        if st.button("Use current project results", key=f"project_results_{key}",
+                     disabled=not project_results):
+            state[key] = project_results
     text_col, browse_col = st.columns([5, 1], vertical_alignment="bottom")
     if browse_col.button("Browse…", key=f"browse_{key}", use_container_width=True):
         try:
@@ -156,12 +156,10 @@ if section == "Model":
         options=["Run History", "Browse model file"], horizontal=True,
     )
     if source == "Run History":
-        state.setdefault("rc6_predict_root_input", state.get("rc6_predict_root") or state.get(
-            "rc6_history_root") or state.get(
-                "soil_mir_output_dir", preferences.get("output_dir", "")))
         root_text = path_widget(
             "Model library / Results directory", "rc6_predict_root_input",
             kind="directory", prompt="Choose model library", placeholder="/path/to/results",
+            reuse_project_results=True,
         )
         root = str(Path(root_text).expanduser().resolve()) if root_text.strip() else ""
         state.rc6_predict_root = root
@@ -367,6 +365,7 @@ if section == "Prediction":
         "Prediction results directory", "soil_mir_predict_output_input",
         kind="directory", prompt="Choose prediction results folder",
         placeholder="/path/to/results",
+        reuse_project_results=True,
     )
 
 

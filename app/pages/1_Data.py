@@ -52,25 +52,32 @@ if section == "Input Data":
         reset_remembered("soil_mir_spectra_input", str(pending.spectra))
         reset_remembered("soil_mir_reference_input", str(pending.workbook))
         st.session_state.cleanup_handoff = pending
-    preferences = load_path_preferences()
-
     initial_paths = {
-        "soil_mir_spectra_input": st.session_state.get(
-            "soil_mir_spectra_dir",
-            preferences.get("spectra_dir", ""),
-        ),
-        "soil_mir_reference_input": st.session_state.get(
-            "soil_mir_reference_excel",
-            preferences.get("reference_excel", ""),
-        ),
-        "soil_mir_output_input": st.session_state.get(
-            "soil_mir_output_dir",
-            preferences.get("output_dir", ""),
-        ),
+        "soil_mir_spectra_input": st.session_state.get("soil_mir_spectra_dir", ""),
+        "soil_mir_reference_input": st.session_state.get("soil_mir_reference_excel", ""),
+        "soil_mir_output_input": st.session_state.get("soil_mir_output_dir", ""),
     }
     for key, value in initial_paths.items():
         if f"rc6_value_{key}" not in st.session_state:
             reset_remembered(key, value)
+
+    if st.button("Use last-used paths", key="restore_last_used_paths"):
+        preferences = load_path_preferences()
+        if not preferences:
+            st.info("No previously inspected paths are saved on this computer.")
+        missing = []
+        for saved_key, widget_key, label, is_file in (
+            ("spectra_dir", "soil_mir_spectra_input", "Spectra source folder", False),
+            ("reference_excel", "soil_mir_reference_input", "Reference workbook", True),
+            ("output_dir", "soil_mir_output_input", "Results directory", False),
+        ):
+            if value := preferences.get(saved_key):
+                reset_remembered(widget_key, value)
+                path = Path(value).expanduser()
+                if not (path.is_file() if is_file else path.is_dir()):
+                    missing.append(label)
+        if missing:
+            st.warning("Saved paths unavailable. Browse to update " + ", ".join(missing) + ".")
 
     detected_layout = detect_local_data_layout()
     if detected_layout is not None:
@@ -127,7 +134,7 @@ if section == "Input Data":
             st, "text_input", "Spectra source folder (OPUS / CSV)",
             key="soil_mir_spectra_input",
             placeholder="/path/to/data/spectra/Complete",
-        )
+        ).strip()
 
     reference_path_col, reference_choose_col = st.columns([5, 1], vertical_alignment="bottom")
     if reference_choose_col.button(
@@ -150,7 +157,7 @@ if section == "Input Data":
             st, "text_input", "Reference workbook",
             key="soil_mir_reference_input",
             placeholder="/path/to/reference_value.xlsx",
-        )
+        ).strip()
 
     output_path_col, output_choose_col = st.columns([5, 1], vertical_alignment="bottom")
     if output_choose_col.button(
@@ -173,7 +180,7 @@ if section == "Input Data":
             st, "text_input", "Results directory",
             key="soil_mir_output_input",
             placeholder="/path/to/soil_mir_results",
-        )
+        ).strip()
 
     transfer = st.session_state.get("cleanup_handoff")
     from_cleanup = (

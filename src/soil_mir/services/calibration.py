@@ -684,6 +684,8 @@ def preflight_validation_methods(
     inner_thread_limit: int | None = 1,
     use_group_stratification: bool = True,
 ) -> pd.DataFrame:
+    if not methods:
+        raise ValueError("Select at least one validation method.")
     values = np.asarray(dataset.y, dtype=float)
     transform = dataset.transform.strip().lower()
     if not np.isfinite(values).all():

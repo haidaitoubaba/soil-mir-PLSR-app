@@ -12,14 +12,17 @@ class NewSession {
     const open = () => {
       if (workbench.busy) return;
       this.el("new-session-draft").hidden = !workbench.data.dirtyDraft;
-      const defaults = workbench.data.newSessionDefaults;
-      if (!this.opened) {
-        for (const field of this.fields) this.el("new-" + field).value = defaults?.[field] ?? "";
-        this.opened = true;
-      }
+      this.refreshButtons();
       this.dialog.showModal();
     };
     for (const id of ["new-session", "start-new-session"]) this.el(id).onclick = open;
+    this.el("new-use-project-paths").onclick = () => {
+      const paths = workbench.data.currentProjectPaths;
+      if (!paths || this.pending) return;
+      for (const field of this.fields) this.el("new-" + field).value = paths[field];
+      this.invalidatePreview();
+      workbench.savePathDrafts();
+    };
     this.el("new-cancel").onclick = () => this.dialog.close();
     this.dialog.oncancel = event => {
       if (this.pending) event.preventDefault();
@@ -33,6 +36,7 @@ class NewSession {
     };
     for (const field of this.fields) {
       this.el("new-" + field).oninput = () => this.invalidatePreview();
+      this.el("new-" + field).onchange = () => workbench.savePathDrafts();
     }
     for (const button of this.form.querySelectorAll("[data-browse]")) {
       button.onclick = () => this.send("new-browse", "Choose a path in the system picker…", {field: button.dataset.browse});
@@ -75,6 +79,7 @@ class NewSession {
   }
 
   refreshButtons() {
+    this.el("new-use-project-paths").disabled = this.pending || !this.workbench.data.currentProjectPaths;
     for (const field of this.fields) this.el("new-" + field).readOnly = this.pending;
     for (const button of this.form.querySelectorAll("[data-browse], #new-cancel, #new-inspect")) {
       button.disabled = this.pending;
@@ -142,6 +147,7 @@ class NewSession {
       if (feedback.path) {
         this.el("new-" + feedback.field).value = feedback.path;
         this.invalidatePreview();
+        this.workbench.savePathDrafts();
       } else {
         this.message("");
       }

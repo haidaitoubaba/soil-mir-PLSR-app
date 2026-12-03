@@ -110,6 +110,10 @@ def execute_validation_run(
     """
     run_dir = None
     try:
+        if not properties:
+            raise ValueError("Select at least one property.")
+        if not methods:
+            raise ValueError("Select at least one validation method.")
         input_fingerprints = _input_fingerprints(datasets)
         folders = property_folders(properties)
         run_identity = {

@@ -242,14 +242,14 @@ def test_modeling_data_page_displays_both_downloadable_comparisons(tmp_path, mon
     choices = iter([saved.path, tmp_path, None])
     monkeypatch.setattr(local_paths, "choose_local_path", lambda *a, **kw: next(choices))
     app.button(key="archive_browse_method").click().run()
-    assert app.text_input(key="archive_method_path").value == str(saved.path)
+    assert app.text_input(key="_rc6_value_archive_method_path").value == str(saved.path)
     transform = next(w for w in app.selectbox if w.label == "Inverse transform for prediction")
     transform.set_value("sqrt").run()
     app.button(key="archive_browse_folder").click().run()
     app.button(key="archive_browse_folder").click().run()
-    assert app.text_input(key="archive_acquisition_folder").value == str(tmp_path)
+    assert app.text_input(key="_rc6_value_archive_acquisition_folder").value == str(tmp_path)
     assert next(w for w in app.selectbox if w.label == transform.label).value == "sqrt"
-    app.text_input(key="archive_acquisition_folder").set_value("").run()
+    app.text_input(key="_rc6_value_archive_acquisition_folder").set_value("").run()
     next(button for button in app.button if button.label == "Build from archive").click().run()
     assert not app.exception
     downloads = {item.proto.label for item in app.get("download_button")}

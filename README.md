@@ -64,7 +64,7 @@ reviewed properties. Exclusions apply per property and the original OPUS files s
 Use **Spectral QC** directly for daily scan checks. If your modeling inputs are ready,
 open **Modeling Data** directly.
 
-1. **Modeling Data** — choose a local OPUS / CSV spectra directory, reference workbook, and results directory. On macOS and Windows, native Browse buttons are available; successful selections are remembered as the last-used paths. Auto-detected legacy layouts are suggestions only and are never selected automatically. Property sheets are also never preselected; the user explicitly chooses which properties to inspect or model.
+1. **Modeling Data** — choose a local OPUS / CSV spectra directory, reference workbook, and results directory. On macOS and Windows, use the native Browse buttons or enter paths directly. Each new App session starts with blank path fields. Successful inspection records the three paths locally for **Use last-used paths**. Choose properties and validation methods in Configuration before training, or explicitly load a saved profile.
 2. **Configuration** — select properties and validation/model-search settings.
 3. **Run** — run an explicit preflight feasibility check first, review its Pass/Fail table, then start nested validation in a responsive background job. Live progress remains visible, the run can be safely cancelled at scientific checkpoints, and incomplete runs remain resumable without repeating completed property/method combinations.
 4. **Results** — review outer-validation metrics, predictions, model selection, and saved artifacts.
@@ -137,11 +137,11 @@ After saving a manual refit in **Results → Model Selection**, select the saved
 saved rank. The original model remains available in Results. Outer-validation metrics shown
 with a refit refer to the original validation run.
 
-In **Spectral QC → Setup**, the default output folder follows the source batch.
-Browse or enter a directory to keep a custom location, or select **Use default** to follow
-the source again. In **Export spectra by review decision**, Browse selects a parent for that
-export only. A successful export creates its own timestamped folder and restores the QC default
-for the next export. Frozen QC selections can be selected explicitly in **Run → Preflight**.
+In **Spectral QC → Setup**, enter or browse for a report directory, or click **Use suggested folder**
+to use the `Spectral_QC` folder alongside the selected spectra directory. In
+**Export spectra by review decision**, enter or browse for a separate export folder, or click
+**Use QC output directory**. After a successful export to a timestamped folder, the export field
+is cleared. Select frozen QC selections in **Run → Preflight**.
 
 Outer validation splits can run in parallel using the legacy-compatible default of four shared-memory
 workers while numerical libraries inside each worker are limited to one thread. This avoids nested

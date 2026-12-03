@@ -8,7 +8,7 @@ import streamlit as st
 
 from soil_mir.reporting import list_run_history
 from soil_mir.services.local_paths import (
-    choose_local_path, load_path_preferences, open_local_folder,
+    choose_local_path, open_local_folder,
 )
 from soil_mir.services.model_catalog import list_model_catalog
 from soil_mir.services.profiles import profile_widget_updates
@@ -36,10 +36,10 @@ st.caption(
 
 
 section = section_navigation("history")
-prefs = load_path_preferences()
-root_default = st.session_state.get("rc6_history_root") or st.session_state.get(
-    "soil_mir_output_dir", prefs.get("output_dir", "")
-)
+project_results = st.session_state.get("soil_mir_output_dir", "")
+if st.button("Use current project results", key="history_use_project_results",
+             disabled=not project_results):
+    reset_remembered("history_root", project_results)
 path_col, browse_col = st.columns([5, 1], vertical_alignment="bottom")
 if browse_col.button("Browse", key="history_root_browse"):
     try:
@@ -49,7 +49,7 @@ if browse_col.button("Browse", key="history_root_browse"):
     except Exception as exc:
         st.error(str(exc))
 output_dir = remember_widget(path_col, "text_input", "Results directory",
-                             key="history_root", value=root_default)
+                             key="history_root")
 if not output_dir.strip():
     st.info("Choose the Results directory used on the Modeling Data page.")
     st.stop()

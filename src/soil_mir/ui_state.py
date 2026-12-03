@@ -108,3 +108,8 @@ def reset_remembered(key, value):
     """Reset the persistent and transient value before rendering the widget."""
     st.session_state[f"rc6_value_{key}"] = deepcopy(value)
     st.session_state.pop(f"_rc6_value_{key}", None)
+
+
+def clear_run_preflight(state):
+    for key in ("table", "datasets", "passed", "signature"):
+        state.pop(f"soil_mir_preflight_{key}", None)

@@ -175,6 +175,7 @@
         <input id="auto-output" type="text" spellcheck="false" autocomplete="off">
         <button type="button" id="auto-browse" aria-label="Browse for automatic cleanup output folder">Browse…</button>
       </div>
+      <button type="button" id="auto-use-session-folder">Use session folder</button>
     </section>
     <section id="auto-results" hidden>
       <p id="auto-result-path" hidden></p>
@@ -217,6 +218,7 @@
           <button type="button" data-browse="output" aria-label="Browse for new-session output folder">Browse…</button>
         </div>
       </div>
+      <button type="button" id="new-use-project-paths">Use current project paths</button>
       <fieldset id="new-properties" hidden>
         <legend>Choose property sheets</legend>
         <div class="new-property-scroll" tabindex="0" aria-label="Available property sheets">
@@ -248,8 +250,9 @@
       <label class="path-field" for="session-path">Local path</label>
       <div class="path-field-row">
         <input id="session-path" type="text" required spellcheck="false" autocomplete="off">
-        <button type="button" id="session-browse" hidden aria-label="Browse for session.json">Browse…</button>
+        <button type="button" id="session-browse" aria-label="Browse for local path">Browse…</button>
       </div>
+      <button type="button" id="session-suggested-path" hidden>Use suggested path</button>
       <p id="session-browse-status" role="status" hidden></p>
       <div class="confirm-actions">
         <button id="session-dialog-cancel" value="cancel" formnovalidate>Cancel</button>

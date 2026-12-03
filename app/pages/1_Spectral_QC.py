@@ -13,7 +13,7 @@ import streamlit as st
 
 from soil_mir.ui_navigation import tile_button
 from soil_mir.ui_qc_source import (
-    applied_directory, automatic_qc_output, canonical_directory, choose_source, completed_batch,
+    applied_directory, canonical_directory, choose_source, completed_batch,
     default_qc_output, effective_directory, guard_source, invalidate_source, source_mode,
 )
 from soil_mir.ui_state import (
@@ -152,7 +152,7 @@ if section == "Setup":
     st.subheader("Spectral data source")
     a, b = st.columns(2)
     mode = source_mode(state)
-    tile_button(a, "Linked to Modeling Data", "link", key="rc7_qc_linked",
+    tile_button(a, "Use current project spectra", "link", key="rc7_qc_linked",
                 selected=mode == "linked", on_click=choose_source, args=(state, "linked"))
     tile_button(b, "Independent", "folder_open", key="rc7_qc_independent",
                 selected=mode == "independent", on_click=choose_source, args=(state, "independent"))
@@ -194,19 +194,15 @@ if section == "Setup":
     selected = browse_button(browse_col, key="qc_browse_output", kind="directory",
                              prompt="Choose the QC output directory")
     if selected is not None:
-        state.qc_output_manual = True
         reset_remembered("qc_output", str(selected))
-    if reset_col.button("Use default", key="qc_default_output"):
-        state.qc_output_manual = False
-    if automatic_qc_output(state, directory):
-        default = default_qc_output(directory)
-        if state.get("rc6_value_qc_output") != default:
-            reset_remembered("qc_output", default)
+    suggested = default_qc_output(directory.strip())
+    if reset_col.button("Use suggested folder", key="qc_default_output",
+                        disabled=not suggested, help=suggested or None):
+        reset_remembered("qc_output", suggested)
     output = remember_widget(
         text_col, "text_input", "QC output directory", key="qc_output",
-        on_change=lambda: state.update(qc_output_manual=True),
-        help="The default follows the spectra source. A custom folder is kept for future batches.",
-    )
+        help="Choose where to save QC reports and calibration manifests.",
+    ).strip()
     batch_label = remember_widget(st, "text_input", "Lab / instrument / batch label (optional)",
                                   key="qc_batch_label")
     mapping = None
@@ -599,7 +595,7 @@ tables = st.session_state.rc6_qc_tables
 if section == "Setup":
     st.success("QC results are current. Open Overview or another section.")
     st.stop()
-if not output.strip() and section in ("Export", "Calibration"):
+if not output and section == "Calibration":
     st.warning("Choose a QC output directory in Setup.")
     st.stop()
 plan_label = (f"Batch target {expected}" if expected is not None else "Planned count unknown")
@@ -1070,7 +1066,9 @@ elif section == "Export":
         ]), "rescan", file_table)
         st.download_button("Export Rescan List", rescan.to_csv(index=False).encode("utf-8-sig"),
                            file_name=f"Rescan_List_{timestamp}.csv", mime="text/csv")
-    if st.button("Save Excel QC report"):
+    if not output:
+        st.info("Choose a QC output directory in Setup to save reports and snapshots.")
+    if st.button("Save Excel QC report", disabled=not output):
         try:
             folder = Path(output).expanduser()
             folder.mkdir(parents=True, exist_ok=True)
@@ -1131,7 +1129,7 @@ elif section == "Export":
         state.pop("qc_snapshot_signature", None)
         state.pop("qc_snapshot_payload", None)
 
-    if st.button("Save review snapshot"):
+    if st.button("Save review snapshot", disabled=not output):
         try:
             folder = Path(output).expanduser() / f"QC_{timestamp}"
             folder.mkdir(parents=True, exist_ok=False)
@@ -1158,25 +1156,26 @@ elif section == "Export":
     selected = browse_button(browse_col, key="qc_browse_export", kind="directory",
                              prompt="Choose a parent folder for this export")
     if selected is not None:
-        state.qc_export_parent = str(selected)
-    if reset_col.button("Use QC default", key="qc_default_export"):
-        state.pop("qc_export_parent", None)
-    export_parent = Path(state.get("qc_export_parent", output)).expanduser()
-    destination_col.caption(f"Export parent: {export_parent}")
+        reset_remembered("qc_export_parent", str(selected))
+    if reset_col.button("Use QC output directory", key="qc_default_export", disabled=not output):
+        reset_remembered("qc_export_parent", output)
+    export_parent = remember_widget(
+        destination_col, "text_input", "Export folder", key="qc_export_parent",
+    ).strip()
     try:
         export_rows = decision_export_rows(
             tables["File QC"], st.session_state.qc_reviews, export_choices
         ) if export_choices else []
         count = len(export_rows)
         st.write(f"{count} {'spectrum' if count == 1 else 'spectra'} selected for copying.")
-        if st.button("Export selected spectra", disabled=not export_rows):
+        if st.button("Export selected spectra", disabled=not export_rows or not export_parent):
             try:
                 target, count = export_decision_spectra(
                     data, tables, st.session_state.qc_reviews, export_choices,
-                    export_parent / f"QC_Spectra_{timestamp}", criteria,
+                    Path(export_parent).expanduser() / f"QC_Spectra_{timestamp}", criteria,
                 )
                 st.session_state.qc_export_folder = str(target)
-                state.pop("qc_export_parent", None)
+                reset_remembered("qc_export_parent", "")
                 state.qc_export_notice = f"Exported {count} spectra to {target}"
                 st.rerun()
             except (OSError, ValueError) as exc:

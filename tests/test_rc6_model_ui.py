@@ -21,6 +21,7 @@ def test_predict_catalog_never_applies_implicit_model(tmp_path):
     app.session_state["soil_mir_output_dir"] = str(tmp_path)
     app.run()
     assert not app.exception
+    app.button(key="project_results_rc6_predict_root_input").click().run()
     _widget(app.selectbox, "Calibration run").set_value("a").run()
     assert not app.exception
     _widget(app.selectbox, "Soil property").set_value("TC").run()

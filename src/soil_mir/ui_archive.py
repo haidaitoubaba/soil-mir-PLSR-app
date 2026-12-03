@@ -8,7 +8,9 @@ from soil_mir.general_a_settings import (
     GENERAL_A_METHODS, SMOOTHING_WINDOWS, method_option_label, uses_window,
 )
 from soil_mir.io.quant2 import companion_file, load_quant2
-from soil_mir.ui_state import browse_button, show_effective_windows
+from soil_mir.ui_state import (
+    browse_button, remember_widget, reset_remembered, show_effective_windows,
+)
 
 
 def archive_input():
@@ -17,8 +19,10 @@ def archive_input():
         chosen = browse_button(browse_col, key="archive_browse_method", kind="file",
                                prompt="Choose the OPUS QUANT2 method (.q2)")
         if chosen is not None:
-            st.session_state.archive_method_path = str(chosen)
-        path = text_col.text_input("Method file (.q2)", key="archive_method_path")
+            reset_remembered("archive_method_path", str(chosen))
+        path = remember_widget(
+            text_col, "text_input", "Method file (.q2)", key="archive_method_path",
+        )
         if not path.strip():
             return
         from soil_mir.services.quant2_archive import (
@@ -59,9 +63,10 @@ def archive_input():
             chosen = browse_button(browse_col, key="archive_browse_folder", kind="directory",
                                    prompt="Choose the original acquisition folder")
             if chosen is not None:
-                st.session_state.archive_acquisition_folder = str(chosen)
-            folder = text_col.text_input(
-                "Original acquisition folder (optional)", key="archive_acquisition_folder"
+                reset_remembered("archive_acquisition_folder", str(chosen))
+            folder = remember_widget(
+                text_col, "text_input", "Original acquisition folder (optional)",
+                key="archive_acquisition_folder",
             ).strip()
             st.caption(f"Calibration source: {folder}" if folder
                        else "Calibration source: spectra embedded in the method.")

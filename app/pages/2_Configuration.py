@@ -5,7 +5,7 @@ from copy import deepcopy
 
 import streamlit as st
 
-from soil_mir.ui_state import section_navigation, show_effective_windows
+from soil_mir.ui_state import clear_run_preflight, section_navigation, show_effective_windows
 
 from soil_mir.general_a_settings import (
     GENERAL_A_METHODS,
@@ -104,7 +104,7 @@ _initialize_widget_state(
 )
 _initialize_widget_state(
     "soil_mir_validation_methods",
-    ["kfold"],
+    [],
 )
 _initialize_widget_state(
     "soil_mir_use_group_stratification",
@@ -280,6 +280,10 @@ if section == "Profiles" and output_dir:
                             for key, value in loaded.items()
                             if key in PROFILE_SESSION_KEYS
                         }
+                        allowed.setdefault("soil_mir_validation_methods", [])
+                        allowed.setdefault("soil_mir_selected_properties", [])
+                        clear_run_preflight(st.session_state)
+                        st.session_state.pop("soil_mir_resume_run_dir", None)
                         if "soil_mir_selected_properties" in allowed:
                             allowed[
                                 "soil_mir_selected_properties"
@@ -880,6 +884,9 @@ try:
     )
 except (ValueError, TypeError):
     st.session_state.rc6_configuration_dirty = True
+if not selected_properties or not validation_methods:
+    clear_run_preflight(st.session_state)
+    st.session_state.pop("soil_mir_resume_run_dir", None)
 
 st.divider()
 st.caption(
@@ -890,7 +897,9 @@ st.caption(
     f"Group stratification: {'on' if use_group_stratification else 'off'} | "
     f"CO₂ exclusion: {'on' if exclude_co2 else 'off'}"
 )
-if st.session_state.rc6_configuration_dirty:
+if not selected_properties or not validation_methods:
+    st.info("Select at least one property and one validation method to train a model.")
+elif st.session_state.rc6_configuration_dirty:
     st.warning("Unapplied configuration edits. Validate and save before starting a new run.")
 else:
     st.success("Configuration is applied.")
@@ -904,6 +913,9 @@ if st.button(
     except Exception as exc:
         st.error(str(exc))
     else:
+        if st.session_state.rc6_configuration_dirty:
+            clear_run_preflight(st.session_state)
+            st.session_state.pop("soil_mir_resume_run_dir", None)
         st.session_state.update(values)
         st.session_state.rc6_configuration_dirty = False
         st.success(
@@ -931,6 +943,9 @@ if section == "Profiles" and output_dir:
         except Exception as exc:
             st.error(str(exc))
         else:
+            if st.session_state.rc6_configuration_dirty:
+                clear_run_preflight(st.session_state)
+                st.session_state.pop("soil_mir_resume_run_dir", None)
             st.session_state.update(values)
             st.session_state.rc6_configuration_dirty = False
             st.success(

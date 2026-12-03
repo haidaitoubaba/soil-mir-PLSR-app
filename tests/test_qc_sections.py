@@ -42,9 +42,9 @@ def test_qc_output_and_single_export_have_independent_destinations(tmp_path, mon
 
     for source in sources:
         app.text_input(key="_rc6_value_qc_dir").set_value(str(source)).run()
-        assert output_value() == str(source.parent / "Spectral_QC")
+        assert output_value() == ""
     app.button(key="qc_browse_output").click().run()
-    assert output_value() == str(sources[1].parent / "Spectral_QC")
+    assert output_value() == ""
     app.button(key="qc_browse_output").click().run()
     app.text_input(key="_rc6_value_qc_dir").set_value(str(sources[0])).run()
     assert output_value() == str(custom)
@@ -60,9 +60,10 @@ def test_qc_output_and_single_export_have_independent_destinations(tmp_path, mon
     section(app, "Export")
     app.multiselect(key="_rc6_value_qc_export_choices").set_value(["Rescan required"]).run()
     assert any("1 spectrum selected" in item.value for item in app.markdown)
+    assert button(app, "Export selected spectra").disabled
     app.button(key="qc_browse_export").click().run()
     button(app, "Export selected spectra").click().run()
-    assert app.error and app.session_state["qc_export_parent"] == str(blocked)
+    assert app.error and app.text_input(key="_rc6_value_qc_export_parent").value == str(blocked)
     app.button(key="qc_browse_export").click().run()
     assert not once.exists()
     button(app, "Export selected spectra").click().run()
@@ -75,6 +76,9 @@ def test_qc_output_and_single_export_have_independent_destinations(tmp_path, mon
     assert [(row["File Name"], row["Decision"]) for row in rows] == [(name, "Rescan required")]
     assert (first / rows[0]["Relative path"]).read_bytes() == original
     assert (sources[0] / name).read_bytes() == original
+    assert app.text_input(key="_rc6_value_qc_export_parent").value == ""
+    assert button(app, "Export selected spectra").disabled
+    app.button(key="qc_default_export").click().run()
     button(app, "Export selected spectra").click().run()
     assert not app.exception
     assert Path(app.session_state["qc_export_folder"]).parent == custom

@@ -175,7 +175,23 @@ def execute_action(event):
     if st.session_state.get("cleanup_auto_job") is not None:
         raise ValueError("Wait for automatic cleanup to finish.")
     if kind == "browse-desktop":
-        st.session_state.cleanup_desktop_pick = {"path": browse_local_path("session")}
+        action = event.get("action", "open-desktop")
+        fields = {
+            "open-desktop": "session",
+            "save-copy": "output",
+            "export-cleaned": "output",
+            "use-in-plsr": "spectra",
+            "export-review": "output",
+            "locate-workbook": "workbook",
+        }
+        if action not in fields or (action != "open-desktop" and desktop is None):
+            raise ValueError("Open a Cleanup session before choosing this path.")
+        path = browse_local_path(fields[action])
+        if path and action == "save-copy":
+            path = str(Path(path) / desktop.suggested_path.name)
+        elif path and action == "export-review":
+            path = str(Path(path) / Path(overview(desktop)["reviewPath"]).name)
+        st.session_state.cleanup_desktop_pick = {"path": path}
         return None
     if kind == "open-desktop":
         path = str(event.get("path", "")).strip()
@@ -299,7 +315,7 @@ def render_workbench() -> None:
             needs_path = not spectra or not Path(spectra).expanduser().is_dir()
             export_overview["handoff"] = {
                 "needsPath": needs_path,
-                "path": applied[0] if needs_path and applied else spectra,
+                "path": "" if needs_path else spectra,
             }
         data["exportOverview"] = export_overview
         data["autoCleanup"] = {
@@ -308,7 +324,8 @@ def render_workbench() -> None:
             "report": desktop.state.get("auto_cleanup"),
         }
     if applied:
-        data["newSessionDefaults"] = dict(zip(("spectra", "workbook", "output"), applied))
+        data["currentProjectPaths"] = dict(zip(("spectra", "workbook", "output"), applied))
+    data["pathDrafts"] = state.get("cleanup_path_drafts", {})
     data["openRevision"] = st.session_state.get("cleanup_open_revision", 0)
     if navigation := st.session_state.pop("cleanup_review_navigation", None):
         data["reviewNavigation"] = navigation
@@ -331,4 +348,10 @@ def render_workbench() -> None:
         }
     if feedback := st.session_state.pop("cleanup_auto_feedback", None):
         data["autoFeedback"] = feedback
-    workbench(data=data, key=KEY, on_action_change=handle_action)
+    workbench(data=data, key=KEY, on_action_change=handle_action, on_paths_change=save_path_drafts)
+
+
+def save_path_drafts() -> None:
+    paths = st.session_state[KEY].paths
+    if isinstance(paths, dict):
+        st.session_state.cleanup_path_drafts = paths

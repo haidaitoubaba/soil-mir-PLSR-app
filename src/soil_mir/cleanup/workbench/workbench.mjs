@@ -135,16 +135,21 @@ class Workbench {
     click("save-copy", () => this.sessionDialog("save-copy"));
     click("session-browse", () => {
       if (this.busy) return;
-      this.setSessionPickerState(true, "Choose session.json in the system picker…");
-      this.send({kind: "browse-desktop"});
+      this.setSessionPickerState(true, "Choose a path in the system picker…");
+      this.send({kind: "browse-desktop", action: this.sessionAction});
     });
     this.el("session-dialog").addEventListener("cancel", event => {
       if (this.el("session-browse").disabled) event.preventDefault();
     });
+    click("session-suggested-path", () => {
+      this.el("session-path").value = this.sessionSuggestedPath;
+      this.savePathDrafts();
+    });
+    this.sessionPaths = new Map();
     this.el("session-dialog").addEventListener("close", () => {
-      if (this.el("session-dialog").returnValue !== "confirm") return;
       const path = this.el("session-path").value.trim();
-      if (this.sessionAction === "open-desktop") this.lastOpenPath = path;
+      this.savePathDrafts();
+      if (this.el("session-dialog").returnValue !== "confirm") return;
       this.send({kind: this.sessionAction, path});
     });
     window.addEventListener("beforeunload", event => {
@@ -203,7 +208,14 @@ class Workbench {
     };
   }
 
-  update(data, sendEvent) {
+  update(data, sendEvent, setStateValue) {
+    this.setStateValue = setStateValue;
+    if (!this.data) {
+      const {newSession = {}, autoOutput = "", dialogs = {}} = data.pathDrafts ?? {};
+      for (const field of this.newSession.fields) this.el("new-" + field).value = newSession[field] ?? "";
+      this.el("auto-output").value = autoOutput;
+      this.sessionPaths = new Map(Object.entries(dialogs));
+    }
     const switchingSession = this.openRevision !== data.openRevision;
     this.data = data;
     this.sendEvent = sendEvent;
@@ -229,12 +241,24 @@ class Workbench {
     this.finishOffline(data);
     if (data.desktopPick) {
       const {path, error} = data.desktopPick;
-      if (path) this.el("session-path").value = path;
+      if (path) {
+        this.el("session-path").value = path;
+        this.savePathDrafts();
+      }
       this.setSessionPickerState(false, error, Boolean(error));
       this.el(path ? "session-dialog-action" : "session-browse").focus();
     }
     this.newSession.update(data);
     this.autoCleanup.update(data);
+  }
+
+  savePathDrafts() {
+    if (this.sessionAction) this.sessionPaths.set(this.sessionAction, this.el("session-path").value.trim());
+    this.setStateValue("paths", {
+      newSession: this.newSession.paths(),
+      autoOutput: this.el("auto-output").value.trim(),
+      dialogs: Object.fromEntries(this.sessionPaths),
+    });
   }
 
   updateReview(data, switchingSession) {
@@ -348,7 +372,7 @@ class Workbench {
       "open-desktop": ["Open desktop session",
         "Browse for session.json, or paste the path to it or its saved Cleanup session folder. Keep the saved spectra files in the same folder."
           + (this.data.dirtyDraft ? " Opening another session discards the unsaved review edits." : ""),
-        this.lastOpenPath ?? "", "Open"],
+        "", "Open"],
       "save-copy": ["Save Cleanup review copy",
         "Choose a new folder in an existing location. The original session and previous copies are kept.",
         this.data.suggestedCopy, "Save copy"],
@@ -368,8 +392,9 @@ class Workbench {
     const [title, help, path, button] = options[kind];
     this.el("session-dialog-title").textContent = title;
     this.el("session-dialog-help").textContent = help;
-    this.el("session-path").value = path ?? "";
-    this.el("session-browse").hidden = kind !== "open-desktop";
+    this.el("session-path").value = this.sessionPaths.get(kind) ?? "";
+    this.sessionSuggestedPath = path ?? "";
+    this.el("session-suggested-path").hidden = !this.sessionSuggestedPath;
     this.setSessionPickerState(false);
     this.el("session-dialog-action").textContent = button;
     this.el("session-dialog").returnValue = "";
@@ -378,7 +403,7 @@ class Workbench {
   }
 
   setSessionPickerState(pending, message = "", error = false) {
-    for (const id of ["session-browse", "session-dialog-action", "session-dialog-cancel"]) {
+    for (const id of ["session-browse", "session-suggested-path", "session-dialog-action", "session-dialog-cancel"]) {
       this.el(id).disabled = pending;
     }
     this.el("session-path").readOnly = pending;
@@ -789,8 +814,8 @@ class Workbench {
   }
 }
 
-export default function ({parentElement, data, setTriggerValue}) {
+export default function ({parentElement, data, setTriggerValue, setStateValue}) {
   const root = parentElement.querySelector(".mir");
   root.workbench ??= new Workbench(root);
-  root.workbench.update(data, setTriggerValue);
+  root.workbench.update(data, setTriggerValue, setStateValue);
 }

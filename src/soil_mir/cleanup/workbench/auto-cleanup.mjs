@@ -21,6 +21,12 @@ class AutoCleanup {
     click("auto-unselect-all", () => this.selectAll(false));
     this.el("auto-property-list").onchange = () => this.buttons();
     this.el("auto-output").oninput = () => this.buttons();
+    this.el("auto-output").onchange = () => workbench.savePathDrafts();
+    click("auto-use-session-folder", () => {
+      this.el("auto-output").value = this.config.parent;
+      this.buttons();
+      workbench.savePathDrafts();
+    });
     click("auto-browse", () => {
       this.pending = true;
       this.message("Choose the output folder in the system picker…");
@@ -65,6 +71,7 @@ class AutoCleanup {
     this.el("auto-properties").disabled = this.pending;
     this.el("auto-output").readOnly = this.pending;
     this.el("auto-browse").disabled = this.pending;
+    this.el("auto-use-session-folder").disabled = this.pending || !this.config?.parent;
     this.el("auto-select-all").disabled = this.pending || checked === this.choices().length;
     this.el("auto-unselect-all").disabled = this.pending || checked === 0;
     this.el("auto-run").disabled = this.pending || !checked || !this.el("auto-output").value.trim();
@@ -110,7 +117,6 @@ class AutoCleanup {
       return label;
     });
     this.el("auto-property-list").replaceChildren(...choices);
-    if (!preserve) this.el("auto-output").value = this.config.parent;
     this.show("setup");
     this.message(this.choices().length ? "" : "All properties already have Half A or Half B work.");
   }
@@ -206,7 +212,10 @@ class AutoCleanup {
       if (feedback?.error) this.setup(true);
       else if (this.config?.report) this.report();
     }
-    if (feedback?.path) this.el("auto-output").value = feedback.path;
+    if (feedback?.path) {
+      this.el("auto-output").value = feedback.path;
+      this.workbench.savePathDrafts();
+    }
     if (feedback?.error) this.message(feedback.error, true);
     else if (feedback && "path" in feedback) this.message();
     this.buttons();

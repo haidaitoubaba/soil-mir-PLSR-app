@@ -26,7 +26,7 @@ def source_mode(state):
     explicit = state.get("rc7_qc_source_mode")
     if explicit in ("linked", "independent"):
         return explicit
-    return "linked" if applied_directory(state) else "independent"
+    return "independent"
 
 
 def effective_directory(state):
@@ -36,16 +36,6 @@ def effective_directory(state):
 
 def default_qc_output(directory):
     return str(Path(directory).expanduser().absolute().parent / "Spectral_QC") if directory else ""
-
-
-def automatic_qc_output(state, directory):
-    if "qc_output_manual" not in state:
-        previous = state.get("qc_config")
-        previous_source = previous[0] if previous else directory
-        saved = state.get("rc6_value_qc_output")
-        previous_default = canonical_directory(default_qc_output(previous_source))
-        state["qc_output_manual"] = bool(saved and canonical_directory(saved) != previous_default)
-    return not state["qc_output_manual"]
 
 
 def current_frozen_path(state, directory):
@@ -65,7 +55,6 @@ def invalidate_source(state, reason):
     state.pop("qc_frozen", None)
     state.pop("qc_saved_folder", None)
     state.pop("qc_export_folder", None)
-    state.pop("qc_export_parent", None)
     state.pop("qc_review_notice", None)
 
 
@@ -98,5 +87,4 @@ def completed_batch(state):
     state.pop("rc7_qc_stale_reason", None)
     state.pop("qc_saved_folder", None)
     state.pop("qc_export_folder", None)
-    state.pop("qc_export_parent", None)
     state.pop("qc_review_notice", None)

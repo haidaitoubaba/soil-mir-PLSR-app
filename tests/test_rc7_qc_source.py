@@ -16,6 +16,9 @@ def test_data_only_publishes_successful_inspection(tmp_path):
     assert source_mode(state) == "independent"
     assert not applied_directory(state)
     record_data_inspection(state, a)
+    assert source_mode(state) == "independent"
+    assert not effective_directory(state)
+    choose_source(state, "linked")
     assert source_mode(state) == "linked"
     assert effective_directory(state) == str(a)
     state["rc6_data_draft"] = (str(b), "", "")
@@ -32,6 +35,7 @@ def test_linked_change_blocks_old_batch_and_preserves_disk_manifest(tmp_path):
     state = batch(a)
     state["qc_frozen"] = str(manifest)
     record_data_inspection(state, a)
+    choose_source(state, "linked")
     assert not guard_source(state, a)
     record_data_inspection(state, b)
     assert guard_source(state, b)
