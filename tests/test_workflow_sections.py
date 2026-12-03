@@ -2,6 +2,8 @@ from pathlib import Path
 
 from streamlit.testing.v1 import AppTest
 
+from soil_mir.methods import VALIDATION_METHOD_LABELS
+from soil_mir.preprocessing import LEGACY_PREPROCESSING_NAMES
 from soil_mir.services.profiles import save_profile
 from soil_mir.ui_navigation import section_key
 
@@ -55,6 +57,32 @@ def test_profile_load_updates_inactive_configuration_sections(tmp_path):
     assert app.number_input(key="_rc6_cfg_cfg_random_seed").value == 100
     app.button(key=section_key("configuration", "Advanced")).click().run()
     assert app.text_input(key="_rc6_cfg_ref_min_TN").value == "0.5"
+
+
+def test_standalone_msc_and_second_derivative_are_manual_preprocessing_choices(tmp_path):
+    app = AppTest.from_file(PAGES / "2_Configuration.py", default_timeout=20)
+    app.session_state["soil_mir_properties"] = ["TC"]
+    app.session_state["soil_mir_output_dir"] = str(tmp_path)
+    app.run()
+    app.multiselect(key="_rc6_cfg_cfg_selected_properties").set_value(["TC"]).run()
+
+    app.button(key=section_key("configuration", "Validation")).click().run()
+    validation = app.multiselect(key="_rc6_cfg_cfg_validation_methods")
+    assert validation.options == list(VALIDATION_METHOD_LABELS.values())
+    original_validation = validation.value
+    app.button(key=section_key("configuration", "Preprocessing")).click().run()
+    preprocessing = app.multiselect(key="_rc6_cfg_cfg_preprocessing_methods")
+    assert preprocessing.value == list(LEGACY_PREPROCESSING_NAMES)
+    assert "MSC" in preprocessing.options
+    assert "2nd Derivative (high-rank grouped CV differences)" in preprocessing.options
+    assert not any("first exceeded" in item.value for item in app.caption)
+
+    preprocessing.set_value(["MSC", "2nd Derivative"]).run()
+    assert any("first exceeded" in item.value for item in app.caption)
+    next(b for b in app.button if b.label == "Validate and save configuration").click().run()
+    assert not app.exception
+    assert app.session_state["soil_mir_preprocessing_methods"] == ["MSC", "2nd Derivative"]
+    assert app.session_state["soil_mir_validation_methods"] == original_validation
 
 
 def test_run_summary_accessible_without_current_configuration():

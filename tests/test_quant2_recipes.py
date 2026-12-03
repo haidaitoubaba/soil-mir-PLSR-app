@@ -17,7 +17,13 @@ from soil_mir.io import quant2_spectra
 from soil_mir.io.quant2_spectra import Roster, acquisition_bases, archived_acquisition_bases
 from soil_mir.modeling import fit_calibration_model, predict_model_bundle
 from soil_mir.quant2 import derivative, preprocess, validate_selection
-from soil_mir.quant2_pls import calibration_centers, calibration_coefficients, calibration_fit_rule
+from soil_mir.quant2_pls import (
+    MSC_BIDIAGONAL_FIT,
+    MSC_CENTERED_FIT,
+    calibration_centers,
+    calibration_coefficients,
+    calibration_fit_rule,
+)
 from soil_mir.quant2_prediction import Quant2Predictor, fit_predictor
 from soil_mir.quant2_recipes import recipe
 from soil_mir.quant2_training import fit_general_a, predict_method_scale
@@ -142,17 +148,20 @@ def test_standalone_msc_centers_are_from_ordered_calibration_and_survive_reload(
     cx = total / np.float32(calibration.sum())
     cy = float(np.float32(y[calibration].mean()))
     assert np.any(cx != corrected[calibration].mean(axis=0))
-    expected_x = corrected[calibration] - cx
-    expected_y = y[calibration] - cy
-    weight = expected_x.T @ expected_y
-    score = expected_x @ weight
-    beta = weight * ((score @ expected_y) / (score @ score))
+    expected_x = (corrected[calibration] - cx).astype("f4").astype(float)
+    expected_y = (y[calibration] - cy).astype("f4").astype(float)
+    covariance = (expected_x.T @ expected_y).astype("f4").astype(float)
+    covariance_norm = np.linalg.norm(covariance)
+    weight = (covariance / covariance_norm).astype("f4").astype(float)
+    score_norm = np.linalg.norm((expected_x @ weight).astype("f4").astype(float))
+    beta = (weight / score_norm) * (covariance_norm / score_norm)
     expected = (corrected[~calibration] - cx) @ beta + cy
 
     predictor = fit_predictor(roster, regions, 5, 1)
     np.testing.assert_array_equal(predictor.msc_reference, msc)
     np.testing.assert_array_equal(predictor.mean, cx)
     assert predictor.mean_y == cy
+    assert predictor.fit_rule == MSC_BIDIAGONAL_FIT
     np.testing.assert_allclose(predictor.coefficient, beta, rtol=0, atol=1e-13)
     validation = validate_selection(roster, regions, 5, 1)
     np.testing.assert_allclose(validation.predictions[0], expected, rtol=0, atol=1e-13)
@@ -167,6 +176,12 @@ def test_standalone_msc_centers_are_from_ordered_calibration_and_survive_reload(
     changed_y[~calibration] += 50
     perturbed = replace(roster, spectra=changed_x, reference=changed_y)
     assert predictor.to_bytes() == fit_predictor(perturbed, regions, 5, 1).to_bytes()
+
+    legacy = replace(predictor, fit_rule=MSC_CENTERED_FIT)
+    path.write_bytes(legacy.to_bytes())
+    np.testing.assert_array_equal(
+        Quant2Predictor.from_file(path).predict(corrected), legacy.predict(corrected)
+    )
 
 
 def test_standalone_second_derivative_fixed_fit_rounds_the_native_component_stages(tmp_path):

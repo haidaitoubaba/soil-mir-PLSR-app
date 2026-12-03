@@ -4,11 +4,19 @@ import numpy as np
 
 
 MSC_CENTERED_FIT = "msc-serial-f32-centers-v1"
+MSC_BIDIAGONAL_FIT = "msc-bidiagonal-response-v2"
 FIXED_D2_FIT = "second-derivative-bidiagonal-f32-stages-v1"
 
 
 def calibration_fit_rule(method):
-    return {5: MSC_CENTERED_FIT, 8: FIXED_D2_FIT}.get(method, "")
+    return {5: MSC_BIDIAGONAL_FIT, 8: FIXED_D2_FIT}.get(method, "")
+
+
+def supported_fit_rules(method: int) -> tuple[str, ...]:
+    current = calibration_fit_rule(method)
+    if method == 5:
+        return "", MSC_CENTERED_FIT, current
+    return ("", current) if current else ("",)
 
 
 def validation_fit_rule(method, test_set):
@@ -66,7 +74,9 @@ def _single_stage(values):
 
 def center_spectra(matrix, mean, fit_rule):
     centered = np.asarray(matrix) - mean
-    return _single_stage(centered) if fit_rule == FIXED_D2_FIT else centered
+    if fit_rule in (MSC_BIDIAGONAL_FIT, FIXED_D2_FIT):
+        return _single_stage(centered)
+    return centered
 
 
 def _remove_projections(vector, basis):
@@ -75,14 +85,15 @@ def _remove_projections(vector, basis):
     return vector
 
 
-def _bidiagonal_coefficients(x, y, max_rank):
+def _bidiagonal_coefficients(x, y, max_rank, *, bidiagonal_response: bool):
     """Build the Golub–Kahan PLS1 path with mixed-precision, ordered reorthogonalization."""
     score_basis, weight_basis = [], []
     residual_weight = _single_stage(x.T @ y)
     score_floor = np.finfo(np.float32).eps * np.linalg.norm(x)
     coefficient = np.zeros(x.shape[1])
     regression_direction = np.zeros_like(coefficient)
-    for _ in range(max_rank):
+    response_loading = 0.0
+    for index in range(max_rank):
         beta = np.linalg.norm(residual_weight)
         if not np.isfinite(beta) or beta <= np.finfo(float).tiny:
             break
@@ -96,7 +107,12 @@ def _bidiagonal_coefficients(x, y, max_rank):
             break
         unit_score = _single_stage(score / alpha)
         regression_direction = (weight - beta * regression_direction) / alpha
-        coefficient = coefficient + regression_direction * (unit_score @ y)
+        if bidiagonal_response:
+            # Solve B.T @ q = beta[0] * e1 in component order.
+            response_loading = (beta if index == 0 else -beta * response_loading) / alpha
+        else:
+            response_loading = unit_score @ y
+        coefficient = coefficient + regression_direction * response_loading
         yield coefficient, regression_direction
         score_basis.append(unit_score)
         weight_basis.append(weight)
@@ -112,9 +128,10 @@ def calibration_coefficients(train, y, mean, mean_y, max_rank, fit_rule):
         return
     unrounded = np.asarray(train, dtype=float) - mean
     response = y - mean_y
-    if fit_rule == FIXED_D2_FIT:
+    if fit_rule in (MSC_BIDIAGONAL_FIT, FIXED_D2_FIT):
         path = _bidiagonal_coefficients(
-            _single_stage(unrounded), _single_stage(response), max_rank
+            _single_stage(unrounded), _single_stage(response), max_rank,
+            bidiagonal_response=fit_rule == MSC_BIDIAGONAL_FIT,
         )
     else:
         path = _centered_coefficients(unrounded, response, max_rank)

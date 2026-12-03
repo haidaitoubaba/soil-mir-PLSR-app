@@ -25,19 +25,20 @@ EXISTING_NATIVE = "Existing native method"
 VERIFIED_EXTENSION = "Verified App extension"
 NATIVE_PENDING = "Native verification pending"
 NATIVE_FAILED = "Native verification failed"
+NATIVE_WITH_CV_DIFFERENCES = "Available with grouped CV differences"
 AVAILABILITY_PENDING = "Native availability pending"
 EXTENSION_PENDING = "App extension verification pending"
 METHOD_STATUS = {
     **dict.fromkeys((7, 9, 10, 11), VERIFIED_NATIVE),
     0: EXISTING_NATIVE,
     3: EXISTING_NATIVE,
-    5: NATIVE_FAILED,
-    8: NATIVE_FAILED,
+    5: VERIFIED_NATIVE,
+    8: NATIVE_WITH_CV_DIFFERENCES,
     100: VERIFIED_EXTENSION,
     101: VERIFIED_EXTENSION,
     102: VERIFIED_EXTENSION,
 }
-_SELECTABLE = (EXISTING_NATIVE, VERIFIED_NATIVE, VERIFIED_EXTENSION)
+_SELECTABLE = (EXISTING_NATIVE, VERIFIED_NATIVE, VERIFIED_EXTENSION, NATIVE_WITH_CV_DIFFERENCES)
 _NSSH_DEFAULTS = (
     "NSSH v2.1 matched pH and TC study, five outer folds per property, 17 points, ranks 1–15."
 )
@@ -49,11 +50,11 @@ METHOD_EVIDENCE = {
     "per-spectrum tolerance exceedance occurred at rank 9.",
     3: "Historical pH 10-fold optimization, 35 of 35 standalone SNV candidate ranks matched.",
     0: "Native file code 0. NSSH v2.1 App training and prediction workflow checks.",
-    5: "The corrected calibration centers pass the NSSH pH fixed-test and TC held-out "
-    "prediction comparisons. The 72-spectrum stress control still exceeds the per-spectrum "
-    "tolerance in grouped CV at higher ranks.",
+    5: "Ordered calibration centers and bidiagonal response coefficients match OPUS "
+    "predictions on the six-fold stress control and the NSSH pH and TC validation archives.",
     8: "The fixed-test PLS path reproduces the OPUS 8.7.10 component weights at 17 and 25 "
-    "points on the stress control. Grouped CV still exceeds tolerance at higher ranks.",
+    "points on the stress control. In grouped CV, the first per-spectrum tolerance "
+    "exceedance was at rank 11 on this control.",
     100: "App extension. Independent local-polynomial channels, rank PRESS, search paths "
     "and blind spectra checked on synthetic data.",
     101: "App extension. Independently verified the saved-precision second derivative followed "
@@ -140,6 +141,8 @@ def method_option_label(name):
     status = METHOD_STATUS[rec.code]
     if status == VERIFIED_EXTENSION:
         return f"{rec.name} (App extension)"
+    if status == NATIVE_WITH_CV_DIFFERENCES:
+        return f"{rec.name} (high-rank grouped CV differences)"
     if status not in _SELECTABLE:
         return f"{rec.name} ({status}, unavailable)"
     return rec.name

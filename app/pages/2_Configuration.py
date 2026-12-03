@@ -603,6 +603,12 @@ elif section == "Preprocessing":
                    + ", ".join(unavailable))
     if any(support.get(name, {}).get("Status") == "Verified App extension" for name in selected):
         st.caption("This candidate set includes App extensions in the General A search.")
+    if "2nd Derivative" in selected:
+        st.caption(
+            "Standalone 2nd Derivative can differ from OPUS at higher ranks in grouped "
+            "cross-validation. The 17- and 25-point stress tests first exceeded the "
+            "per-spectrum tolerance at rank 11."
+        )
     with st.expander("Preprocessing support in this version"):
         st.dataframe(method_support_table(), hide_index=True)
     window_applicable = selected_methods_use_window()

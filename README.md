@@ -121,8 +121,11 @@ An already transformed reference column is used directly for native method compa
 
 **Configuration → Preprocessing** lists the support and window settings for each method.
 App extension candidates are labelled wherever methods can be selected. The default search
-uses the four first-derivative recipes. If every selected recipe uses unfiltered intensities,
-each recipe is searched once regardless of the saved smoothing windows.
+uses the four first-derivative recipes. Standalone **MSC** and **2nd Derivative** are
+manual choices. MSC uses the validated bidiagonal response calculation. Standalone second
+derivative uses the existing fit, with known differences from OPUS at higher ranks in grouped
+cross-validation. If every selected recipe uses unfiltered intensities, each recipe is
+searched once regardless of the saved smoothing windows.
 
 Results includes the candidate table, rank curves, calibration roster and saved versus
 recommended rank. Existing joblib models use their saved prediction path. A new model requires

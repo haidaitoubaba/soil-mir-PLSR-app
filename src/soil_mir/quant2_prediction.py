@@ -17,6 +17,7 @@ from soil_mir.quant2_pls import (
     calibration_coefficients,
     calibration_fit_rule,
     center_spectra,
+    supported_fit_rules,
 )
 from soil_mir.quant2_recipes import RECIPE_VERSION, V1_METHODS, recipe
 
@@ -96,7 +97,7 @@ class Quant2Predictor:
                             str(f["recipe_id"]) if version != 1 else "",
                             str(f["fit_rule"]) if "fit_rule" in f else "")
             rec = model.spectral_recipe
-            if model.fit_rule not in ("", calibration_fit_rule(model.method)):
+            if model.fit_rule not in supported_fit_rules(model.method):
                 raise ValueError("Unsupported predictor fitting rule for this method.")
             parts = region_slices(model.axis, model.regions)
             width = sum(s.stop - s.start for s in parts)
