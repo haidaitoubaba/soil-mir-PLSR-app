@@ -49,13 +49,11 @@ METHOD_EVIDENCE = {
     "per-spectrum tolerance exceedance occurred at rank 9.",
     3: "Historical pH 10-fold optimization, 35 of 35 standalone SNV candidate ranks matched.",
     0: "Native file code 0. NSSH v2.1 App training and prediction workflow checks.",
-    5: "OPUS 8.7.10 Optimize candidate. On the 72-spectrum synthetic control all 1,268 "
-    "channels of each MSC mean matched exactly, and the selected rank 10 passed. "
-    "Per-spectrum differences exceeded 5e-6 from rank 11.",
-    8: "OPUS 8.7.10 Optimize candidate. The saved 9-, 17- and 25-point synthetic mean spectra "
-    "and all 1,671 pH fold-1 winner mean channels matched exactly. The 17- and 25-point "
-    "synthetic controls passed at selected rank 4. The 25-point RMSECV exceeded tolerance "
-    "at rank 10 and the per-spectrum differences at both widths exceeded 5e-6 at rank 11.",
+    5: "The corrected calibration centers pass the NSSH pH fixed-test and TC held-out "
+    "prediction comparisons. The 72-spectrum stress control still exceeds the per-spectrum "
+    "tolerance in grouped CV at higher ranks.",
+    8: "The fixed-test PLS path reproduces the OPUS 8.7.10 component weights at 17 and 25 "
+    "points on the stress control. Grouped CV still exceeds tolerance at higher ranks.",
     100: "App extension. Independent local-polynomial channels, rank PRESS, search paths "
     "and blind spectra checked on synthetic data.",
     101: "App extension. Independently verified the saved-precision second derivative followed "

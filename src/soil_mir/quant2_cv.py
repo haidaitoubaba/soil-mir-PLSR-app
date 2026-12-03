@@ -8,6 +8,11 @@ import numpy as np
 from scipy.stats import f
 from threadpoolctl import threadpool_limits
 
+from soil_mir.quant2_pls import (
+    calibration_centers,
+    calibration_coefficients,
+    center_spectra,
+)
 from soil_mir.transforms import apply_transform, back_transform
 
 
@@ -115,7 +120,28 @@ def validation_plan(reference, roles, groups, test_set, *, transform="none", sam
     )
 
 
-def _rank_predictions(x, plan, max_rank):
+def _explicit_rank_predictions(x, plan, capacity, reasons, fit_rule):
+    predicted = np.full((capacity, len(x)), np.nan)
+    for j, label in enumerate(plan.labels):
+        held = plan.held[:, j]
+        train = x[~held]
+        y = plan.response[~held] if plan.response.ndim == 1 else plan.response[~held, j]
+        center, mean_y = calibration_centers(train, y)
+        target = center_spectra(x[held], center, fit_rule)
+        completed = 0
+        coefficients = calibration_coefficients(train, y, center, mean_y, capacity, fit_rule)
+        for completed, beta in enumerate(coefficients, start=1):
+            predicted[completed - 1, held] = target @ beta + mean_y
+        if completed < capacity:
+            reason = f"Centered PLS variation exhausted at rank {completed + 1} in fold {label}."
+            if completed == 0:
+                raise ValueError(reason)
+            capacity = completed
+            reasons.append(reason)
+    return predicted[:capacity, plan.scored], " ".join(reasons)
+
+
+def _rank_predictions(x, plan, max_rank, fit_rule=None):
     """Build one Krylov basis per training fold and predict every rank in that basis."""
     if not len(x) or not np.isfinite(x).all():
         raise ValueError("Active spectra must be finite.")
@@ -129,6 +155,8 @@ def _rank_predictions(x, plan, max_rank):
     if counts.min() - 1 == capacity and capacity < max_rank:
         labels = plan.labels[counts == counts.min()].tolist()
         reasons.append(f"Training spectra minus one in fold(s) {labels} is {capacity}.")
+    if fit_rule:
+        return _explicit_rank_predictions(x, plan, capacity, reasons, fit_rule)
     # In fixed-test validation, condition the computation with calibration alone. For
     # grouped CV the common offset cancels independently with each fold's training intercept.
     offset = x[~plan.held[:, 0]].mean(axis=0) if len(plan.labels) == 1 else x.mean(axis=0)
@@ -190,7 +218,7 @@ def _rank_predictions(x, plan, max_rank):
     return predicted[:capacity, plan.scored], " ".join(reasons)
 
 
-def validate_with_plan(matrix, plan, max_rank, *, active_only=False):
+def validate_with_plan(matrix, plan, max_rank, *, active_only=False, fit_rule=None):
     if (
         isinstance(max_rank, (bool, np.bool_))
         or not isinstance(max_rank, (int, np.integer))
@@ -201,7 +229,9 @@ def validate_with_plan(matrix, plan, max_rank, *, active_only=False):
     expected = np.count_nonzero(plan.active) if active_only else len(plan.active)
     if x.ndim != 2 or len(x) != expected:
         raise ValueError("The spectral matrix and validation roster must have the same row count.")
-    predictions, reason = _rank_predictions(x if active_only else x[plan.active], plan, max_rank)
+    predictions, reason = _rank_predictions(
+        x if active_only else x[plan.active], plan, max_rank, fit_rule
+    )
     scoring = predictions
     invalid_folds = [[] for _ in predictions]
     if plan.lambdas:

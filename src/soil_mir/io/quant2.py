@@ -68,6 +68,9 @@ class Quant2Method:
     rmse: np.ndarray
     r2_percent: np.ndarray
     differences: np.ndarray
+    spectral_center: np.ndarray | None = None
+    response_center: float | None = None
+    msc_reference: np.ndarray | None = None
 
     @property
     def scored(self):
@@ -172,7 +175,11 @@ def load_quant2(path):
     _check(np.isin(roles, [0, 1, 2]).all() and np.isfinite(refs[roles != 2]).all(),
            "Invalid reference values or spectrum roles.")
     reader.take(16)
-    reader.take(4 * points * (2 if prep in (5, 11) else 1))
+    msc_reference = reader.array("<f4", points) if prep in (5, 11) else None
+    spectral_center = reader.array("<f4", points)
+    _check(np.isfinite(spectral_center).all()
+           and (msc_reference is None or np.isfinite(msc_reference).all()),
+           "Invalid saved calibration center or MSC reference.")
     _, max_rank, calculated, recommended, mean_y = reader.unpack("4hf")
     _check((roles == 0).any()
            and np.isclose(mean_y, refs[roles == 0].mean(dtype=float), rtol=2e-5, atol=1e-7),
@@ -194,7 +201,7 @@ def load_quant2(path):
            "The saved regions do not match the embedded spectral channels.")
     return Quant2Method(path, component, run_name, mode == 0, filenames, roles, groups, refs,
                         axis, spectra, regions, prep, smoothing, stored_rank, recommended,
-                        rmse, r2, errors)
+                        rmse, r2, errors, spectral_center, mean_y, msc_reference)
 
 
 def load_optimization(model, *, include_regions=False):

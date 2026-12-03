@@ -12,6 +12,12 @@ from threadpoolctl import threadpool_limits
 from soil_mir.io.opus import validate_wavenumbers
 from soil_mir.io.quant2_spectra import acquisition_matrix, read_absorbance
 from soil_mir.quant2 import _base, preprocess, region_slices
+from soil_mir.quant2_pls import (
+    calibration_centers,
+    calibration_coefficients,
+    calibration_fit_rule,
+    center_spectra,
+)
 from soil_mir.quant2_recipes import RECIPE_VERSION, V1_METHODS, recipe
 
 
@@ -29,6 +35,7 @@ class Quant2Predictor:
     mean_y: float
     recipe_version: int = 1
     recipe_id: str = ""
+    fit_rule: str = ""
 
     @property
     def spectral_recipe(self):
@@ -61,7 +68,8 @@ class Quant2Predictor:
 
     def predict(self, preprocessed):
         """Apply the fitted mean-centered regression to processed model channels."""
-        return (np.asarray(preprocessed) - self.mean) @ self.coefficient + self.mean_y
+        centered = center_spectra(preprocessed, self.mean, self.fit_rule)
+        return centered @ self.coefficient + self.mean_y
 
     def to_bytes(self):
         stream = BytesIO()
@@ -70,7 +78,8 @@ class Quant2Predictor:
                             component=self.component, axis=self.axis,
                             regions=self.regions, method=self.method, window=self.window,
                             rank=self.rank, msc_reference=self.msc_reference, mean=self.mean,
-                            coefficient=self.coefficient, mean_y=self.mean_y)
+                            coefficient=self.coefficient, mean_y=self.mean_y,
+                            fit_rule=self.fit_rule)
         return stream.getvalue()
 
     @classmethod
@@ -84,8 +93,11 @@ class Quant2Predictor:
                             tuple(map(tuple, f["regions"])), int(f["method"]), int(f["window"]),
                             int(f["rank"]), f["msc_reference"], f["mean"], f["coefficient"],
                             float(f["mean_y"]), version,
-                            str(f["recipe_id"]) if version != 1 else "")
+                            str(f["recipe_id"]) if version != 1 else "",
+                            str(f["fit_rule"]) if "fit_rule" in f else "")
             rec = model.spectral_recipe
+            if model.fit_rule not in ("", calibration_fit_rule(model.method)):
+                raise ValueError("Unsupported predictor fitting rule for this method.")
             parts = region_slices(model.axis, model.regions)
             width = sum(s.stop - s.start for s in parts)
             if (not 1 <= model.rank <= width
@@ -113,13 +125,22 @@ def fit_predictor(model, regions, method, rank, differentiated=None, *, thread_l
         if not 1 <= rank <= min(len(train) - 1, train.shape[1]):
             raise ValueError("Rank exceeds the calibration data.")
         y = model.reference[calibration].astype(float)
-        pls = PLSRegression(n_components=rank, scale=False).fit(train, y)
-        if not np.all(np.linalg.norm(pls.x_weights_, axis=0) > 0):
-            raise ValueError("The calibration has too few independent PLS components.")
+        fit_rule = calibration_fit_rule(method)
+        if fit_rule:
+            mean, mean_y = calibration_centers(train, y)
+            # PLSRegression would recompute both centers, even with scaling disabled.
+            coefficients = list(calibration_coefficients(train, y, mean, mean_y, rank, fit_rule))
+            if len(coefficients) != rank:
+                raise ValueError("The calibration has too few independent PLS components.")
+            coefficient = coefficients[-1]
+        else:
+            pls = PLSRegression(n_components=rank, scale=False).fit(train, y)
+            if not np.all(np.linalg.norm(pls.x_weights_, axis=0) > 0):
+                raise ValueError("The calibration has too few independent PLS components.")
+            mean, mean_y, coefficient = train.mean(axis=0), float(y.mean()), pls.coef_.ravel()
     return Quant2Predictor(model.component, model.axis, tuple(regions), method, model.smoothing,
                            rank, reference if reference is not None else np.empty(0),
-                           train.mean(axis=0), pls.coef_.ravel(), float(y.mean()),
-                           RECIPE_VERSION, rec.identifier)
+                           mean, coefficient, mean_y, RECIPE_VERSION, rec.identifier, fit_rule)
 
 
 def calibration_statistics(model, predictor, differentiated=None):

@@ -21,6 +21,7 @@ from soil_mir.quant2_recipes import (
 from soil_mir.quant2_cv import (
     Validation, rank_from_press, validate_matrix, validate_with_plan, validation_plan,
 )
+from soil_mir.quant2_pls import sequential_float32_mean, validation_fit_rule
 
 __all__ = ["SUPPORTED", "Validation", "derivative", "format_regions", "general_a", "preprocess",
            "rank_from_press", "region_slices", "regions_for_mask", "rpd_from_differences",
@@ -110,6 +111,8 @@ def preprocess(base, axis, regions, method, calibration, msc_reference=None,
                             and recipe_version >= NATIVE_STAGE_PRECISION_VERSION)
         if msc_reference is not None:
             reference = np.asarray(msc_reference, dtype=float)
+        elif method == 5 and native_precision:
+            reference = np.concatenate([sequential_float32_mean(b[calibration]) for b in bands])
         elif native_precision:
             reference = np.concatenate([
                 np.asarray(b[calibration], dtype=np.float32, order="C").mean(axis=0)
@@ -184,7 +187,8 @@ def validate_selection(model, regions, method, max_rank, differentiated=None, *,
     else:
         active_base, calibration = base[active], model.roles[active] == 0
     x, _ = preprocess(active_base, model.axis, regions, method, calibration)
-    return validate_with_plan(x, plan, max_rank, active_only=True)
+    fit_rule = validation_fit_rule(method, model.test_set)
+    return validate_with_plan(x, plan, max_rank, active_only=True, fit_rule=fit_rule)
 
 
 def validate_method(model, differentiated=None):
@@ -375,8 +379,11 @@ def _general_a_effective(model, high, low, methods, max_rank, progress, differen
             geometry_error = str(exc)
         rec = recipe(method)
         window = int(model.smoothing) if rec.uses_window else 0
-        key = (f"recipes-{RECIPE_VERSION}:{candidate_cache[1]}" if candidate_cache else "", window,
-               int(method), int(mask))
+        signature = f"recipes-{RECIPE_VERSION}:{candidate_cache[1]}" if candidate_cache else ""
+        fit_rule = validation_fit_rule(method, model.test_set)
+        if fit_rule and candidate_cache:
+            signature = f"{signature}:{fit_rule}"
+        key = (signature, window, int(method), int(mask))
         summary = _read_checkpoint(database, key)
         if summary is None:
             summary = {"rank": None, "path": [], "reason": geometry_error}

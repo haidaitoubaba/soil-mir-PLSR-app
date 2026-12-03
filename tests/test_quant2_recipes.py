@@ -17,6 +17,7 @@ from soil_mir.io import quant2_spectra
 from soil_mir.io.quant2_spectra import Roster, acquisition_bases, archived_acquisition_bases
 from soil_mir.modeling import fit_calibration_model, predict_model_bundle
 from soil_mir.quant2 import derivative, preprocess, validate_selection
+from soil_mir.quant2_pls import calibration_centers, calibration_coefficients, calibration_fit_rule
 from soil_mir.quant2_prediction import Quant2Predictor, fit_predictor
 from soil_mir.quant2_recipes import recipe
 from soil_mir.quant2_training import fit_general_a, predict_method_scale
@@ -109,6 +110,121 @@ def fixed_matrix(base, bands, code, reference=None):
     return joined, None
 
 
+def independent_predict(train, y, target, rank, code):
+    if code != 5:
+        return PLSRegression(rank, scale=False).fit(train, y).predict(target).ravel()
+    total = np.add.accumulate(train.astype("f4"), axis=0)[-1]
+    train_center = total / np.float32(len(y))
+    mean_y = float(np.float32(y.mean()))
+    x, centered_y = train - train_center, y - mean_y
+    # Appending paired negatives forces the independent solver's automatic centering to zero.
+    oracle = PLSRegression(rank, scale=False).fit(
+        np.concatenate((x, -x)), np.concatenate((centered_y, -centered_y))
+    )
+    return (target - train_center) @ oracle.coef_.ravel() + mean_y
+
+
+def test_standalone_msc_centers_are_from_ordered_calibration_and_survive_reload(tmp_path):
+    rng = np.random.default_rng(291)
+    axis = np.linspace(3000, 1000, 37)
+    spectra = (2 + np.sin(axis / 220) + rng.normal(0, 0.17, (37, len(axis)))).astype("f4")
+    reference = np.linspace(2.13, 3.89, len(spectra)).astype("f4")
+    y = reference.astype(float)
+    roles = np.zeros(len(y), dtype=int)
+    roles[-8:] = 1
+    calibration = roles == 0
+    regions = ((axis[3], axis[-4], 1, 1),)
+    roster = Roster("component", (), roles, np.arange(len(y)), y, axis, spectra, 17, True)
+    corrected, msc = preprocess(spectra, axis, regions, 5, calibration)
+    total = np.zeros(corrected.shape[1], dtype="f4")
+    for row in corrected[calibration]:
+        total += row.astype("f4")
+    cx = total / np.float32(calibration.sum())
+    cy = float(np.float32(y[calibration].mean()))
+    assert np.any(cx != corrected[calibration].mean(axis=0))
+    expected_x = corrected[calibration] - cx
+    expected_y = y[calibration] - cy
+    weight = expected_x.T @ expected_y
+    score = expected_x @ weight
+    beta = weight * ((score @ expected_y) / (score @ score))
+    expected = (corrected[~calibration] - cx) @ beta + cy
+
+    predictor = fit_predictor(roster, regions, 5, 1)
+    np.testing.assert_array_equal(predictor.msc_reference, msc)
+    np.testing.assert_array_equal(predictor.mean, cx)
+    assert predictor.mean_y == cy
+    np.testing.assert_allclose(predictor.coefficient, beta, rtol=0, atol=1e-13)
+    validation = validate_selection(roster, regions, 5, 1)
+    np.testing.assert_allclose(validation.predictions[0], expected, rtol=0, atol=1e-13)
+
+    path = tmp_path / "standalone_msc.npz"
+    path.write_bytes(predictor.to_bytes())
+    np.testing.assert_array_equal(
+        Quant2Predictor.from_file(path).predict(corrected), predictor.predict(corrected)
+    )
+    changed_x, changed_y = spectra.copy(), y.copy()
+    changed_x[~calibration] *= 2
+    changed_y[~calibration] += 50
+    perturbed = replace(roster, spectra=changed_x, reference=changed_y)
+    assert predictor.to_bytes() == fit_predictor(perturbed, regions, 5, 1).to_bytes()
+
+
+def test_standalone_second_derivative_fixed_fit_rounds_the_native_component_stages(tmp_path):
+    rng = np.random.default_rng(268)
+    axis = np.arange(150.0, 110.0, -1)
+    spectra = np.sin(axis / 8) + rng.normal(0, 0.011, (22, len(axis)))
+    y = np.linspace(2.43, 3.07, len(spectra)).astype("f4").astype(float)
+    roles = np.r_[np.zeros(18, dtype=int), np.ones(4, dtype=int)]
+    roster = Roster("component", (), roles, np.arange(len(y)), y, axis, spectra, 17, True)
+    regions = ((axis[1], axis[-3], 1, 1),)
+    cal = roles == 0
+    prepared = recipe_filter(spectra, axis, 17, 2)[:, 1:-2]
+    center = np.add.accumulate(prepared[cal], axis=0)[-1] / np.float32(cal.sum())
+    ym = float(np.float32(y[cal].mean()))
+    x = (prepared - center).astype(float)
+    yc = (y[cal] - ym).astype("f4").astype(float)
+    weight = (x[cal].T @ yc).astype("f4").astype(float)
+    weight = (weight / np.linalg.norm(weight)).astype("f4").astype(float)
+    score = (x[cal] @ weight).astype("f4").astype(float)
+    length = np.linalg.norm(score)
+    normalized = (score / length).astype("f4").astype(float)
+    expected = x[~cal] @ (weight / length * (normalized @ yc)) + ym
+
+    validation = validate_selection(roster, regions, 8, 1)
+    predictor = fit_predictor(roster, regions, 8, 1)
+    np.testing.assert_array_equal(predictor.mean, center)
+    assert predictor.mean_y == ym
+    np.testing.assert_allclose(validation.predictions[0], expected, rtol=0, atol=1e-13)
+    output = tmp_path / "standalone_derivative.npz"
+    output.write_bytes(predictor.to_bytes())
+    reloaded = Quant2Predictor.from_file(output)
+    np.testing.assert_allclose(reloaded.predict(prepared[~cal]), expected, rtol=0, atol=1e-13)
+    output.write_bytes(replace(predictor, fit_rule="future-fit-rule").to_bytes())
+    with pytest.raises(ValueError, match="fitting rule"):
+        Quant2Predictor.from_file(output)
+
+
+@pytest.mark.parametrize("code", [5, 8])
+@pytest.mark.parametrize("signal", ["identical spectra", "constant response", "one component"])
+def test_native_center_roundoff_does_not_create_independent_components(code, signal):
+    rng = np.random.default_rng(23)
+    x = rng.normal(2, 0.2, (2, 29)).astype("f4").astype(float)
+    response = rng.normal(2, 0.5, 37)
+    if signal == "identical spectra":
+        matrix = np.tile(x[0], (len(response), 1))
+    elif signal == "constant response":
+        matrix = x[0] + rng.normal(0, 0.21, (len(response), x.shape[1]))
+        response[:] = 2.123456789
+    else:
+        # Two distinct spectra have one affine direction after centering.
+        matrix = x[np.arange(len(response)) % 2]
+    center, mean_y = calibration_centers(matrix, response)
+    path = calibration_coefficients(
+        matrix, response, center, mean_y, 3, calibration_fit_rule(code)
+    )
+    assert len(list(path)) == (1 if signal == "one component" else 0)
+
+
 @pytest.mark.parametrize("code", [5, 8, 100, 101, 102])
 def test_full_recipe_channels_every_rank_msc_reference_and_saved_blind_prediction(code, tmp_path):
     rng = np.random.default_rng(251)
@@ -148,8 +264,9 @@ def test_full_recipe_channels_every_rank_msc_reference_and_saved_blind_predictio
     for i in range(1, 4):
         for fold in np.unique(folds):
             held = folds == fold
-            independent = PLSRegression(i, scale=False).fit(expected[~held], y[~held])
-            expected_oof[i - 1, held] = independent.predict(expected[held]).ravel()
+            expected_oof[i - 1, held] = independent_predict(
+                expected[~held], y[~held], expected[held], i, code
+            )
     np.testing.assert_allclose(model["selected_validation_predictions"], expected_oof, atol=3e-10)
     press = np.sum((y - expected_oof) ** 2, axis=1)
     curves = model["calibration_search_results"]
@@ -160,7 +277,7 @@ def test_full_recipe_channels_every_rank_msc_reference_and_saved_blind_predictio
     unseen = rng.normal(0, 0.12, (3, len(axis))) + np.cos(axis / 17)
     base = unseen if rec.order is None else recipe_filter(unseen, axis, 9, rec.order)
     blind, _ = fixed_matrix(base, bands, code, reference)
-    independently_predicted = PLSRegression(2, scale=False).fit(expected, y).predict(blind).ravel()
+    independently_predicted = independent_predict(expected, y, blind, 2, code)
     path = tmp_path / "model.joblib"
     joblib.dump(model, path)
     restored = load_model_bundle(path)

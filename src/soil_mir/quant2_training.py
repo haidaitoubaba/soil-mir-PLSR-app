@@ -208,7 +208,7 @@ def _bundle(predictor, method, regions, transform, lam, *, property_name, units)
         "msc_reference": predictor.msc_reference,
         "derivative_edges": rec.edges if rec.order in (1, 2) else None,
     }
-    return {
+    bundle = {
         "algorithm_version": ALGORITHM_VERSION,
         "bundle_version": 5,
         "preprocessing_recipe_version": RECIPE_VERSION,
@@ -240,6 +240,10 @@ def _bundle(predictor, method, regions, transform, lam, *, property_name, units)
         "removed_sample_ids": [],
         "calibration_scope": "all retained calibration spectra",
     }
+    if predictor.fit_rule:
+        prep["pls_fit_rule"] = predictor.fit_rule
+        bundle["pls_fit_rule"] = predictor.fit_rule
+    return bundle
 
 
 def _custom_regions(axis, request, excluded):
