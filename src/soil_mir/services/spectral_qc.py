@@ -68,7 +68,8 @@ class Batch:
     laboratory: str | None = None
     raw_errors: dict = field(default_factory=dict)
     quick_groups: dict = field(default_factory=dict)
-    # Physical sample -> (pair entries, error) for Bruker and PerkinElmer scans of one sample.
+    # Physical sample -> (pair entries, error, (grid, aligned spectra)) for Bruker and
+    # PerkinElmer scans of one sample.
     cross_instrument: dict = field(default_factory=dict)
     # PerkinElmer .sp file -> metadata read from the file, for QC warnings only.
     sp_metadata: dict = field(default_factory=dict)
@@ -272,8 +273,33 @@ def _cross_instrument(groups, raw, invalid, lower, upper, exclude_co2, regions):
             else:
                 reason = reason or "Spectrum unavailable"
             entries.append((a, b, metrics, reason, grid))
-        result[sample] = (entries, error)
+        result[sample] = (entries, error, (grid, aligned))
     return result
+
+
+CROSS_DISPLAY_METHODS = ("Raw Spectra", "SNV", "1st Derivative")
+
+
+def cross_instrument_spectra(batch, sample, method="Raw Spectra", window=11, polyorder=2):
+    """Both instruments' scans of one sample on their shared grid, for display only.
+
+    Returns a descending axis, spectra by file (Bruker first) and each file's instrument.
+    """
+    _, error, (grid, aligned) = batch.cross_instrument[sample]
+    if grid is None or not aligned:
+        raise ValueError(error or "No scans could be aligned on a shared grid.")
+    names = sorted(aligned, key=lambda n: (_INSTRUMENT_ORDER[scan_instrument(n)], n))
+    axis, spectra = _display_transform(grid, names, aligned, method, window, polyorder)
+    return axis, spectra, {name: scan_instrument(name) for name in names}
+
+
+def instrument_mean_difference(spectra, instruments):
+    """Mean Bruker spectrum minus mean PerkinElmer spectrum on a shared grid."""
+    groups = {kind: [values for name, values in spectra.items() if instruments[name] == kind]
+              for kind in (BRUKER, PERKINELMER)}
+    if not all(groups.values()):
+        raise ValueError("Both instruments need at least one spectrum.")
+    return np.mean(groups[BRUKER], axis=0) - np.mean(groups[PERKINELMER], axis=0)
 
 
 def _sp_metadata(directory, names):
@@ -359,7 +385,7 @@ def _metadata_warnings(batch):
 
 def _cross_instrument_tables(batch):
     pair_rows, summary_rows = [], []
-    for sample, (entries, error) in sorted(batch.cross_instrument.items()):
+    for sample, (entries, error, _) in sorted(batch.cross_instrument.items()):
         within = {BRUKER: [], PERKINELMER: []}
         cross = []
         for a, b, m, reason, grid in entries:
@@ -418,6 +444,34 @@ def _cross_instrument_tables(batch):
     return pair_rows, summary_rows
 
 
+def _cross_instrument_mean_differences(batch):
+    """Regional mean of (Bruker mean − PerkinElmer mean) raw absorbance per sample."""
+    rows = []
+    for sample in sorted(batch.cross_instrument):
+        try:
+            axis, spectra, instruments = cross_instrument_spectra(batch, sample)
+            difference = instrument_mean_difference(spectra, instruments)
+        except ValueError:
+            continue
+        step = float(np.median(np.abs(np.diff(axis))))
+        for low, high in ((float(axis.min()), float(axis.max())), *batch.regions):
+            covered = axis.min() - low < step and high - axis.max() < step
+            mask = (axis >= low) & (axis <= high)
+            if not covered or mask.sum() < 2:
+                continue
+            values = difference[mask]
+            rows.append({
+                "Sample ID": sample, "Lower": low, "Upper": high,
+                "Bruker scans": sum(k == BRUKER for k in instruments.values()),
+                "PerkinElmer scans": sum(k == PERKINELMER for k in instruments.values()),
+                "Mean difference (AU)": float(values.mean()),
+                "RMS difference (AU)": float(np.sqrt(np.mean(values ** 2))),
+                "Largest absolute difference (AU)": float(np.max(np.abs(values))),
+                "Points": int(mask.sum()),
+            })
+    return rows
+
+
 def _extreme(metrics, key, function, multiplier=1.):
     values = [m[key] * multiplier for m in metrics if m is not None]
     return function(values) if values else None
@@ -426,7 +480,10 @@ def _extreme(metrics, key, function, multiplier=1.):
 def preview_spectra(batch, sample, method="Raw Spectra", window=11, polyorder=2):
     """Visual-only transforms; MSC reference uses all aligned scans, not visible subset."""
     axis, spectra = batch.aligned[sample]
-    names = list(spectra)
+    return _display_transform(axis, list(spectra), spectra, method, window, polyorder)
+
+
+def _display_transform(axis, names, spectra, method, window, polyorder):
     # Match the modeling convention: high-to-low wavenumber, derivative per point.
     axis = axis[::-1]
     matrix = np.stack([spectra[name][::-1] for name in names])
@@ -1059,6 +1116,12 @@ def evaluate_batch(batch, criteria, decisions=None):
         pair_rows, summary_rows = _cross_instrument_tables(batch)
         tables["Cross-instrument summary"] = pd.DataFrame(summary_rows)
         tables["Cross-instrument QC"] = pd.DataFrame(pair_rows)
+        tables["Cross-instrument mean diff"] = pd.DataFrame(
+            _cross_instrument_mean_differences(batch), columns=[
+                "Sample ID", "Lower", "Upper", "Bruker scans", "PerkinElmer scans",
+                "Mean difference (AU)", "RMS difference (AU)",
+                "Largest absolute difference (AU)", "Points",
+            ])
     warnings = _metadata_warnings(batch)
     if warnings:
         tables["Spectrum metadata warnings"] = pd.DataFrame(

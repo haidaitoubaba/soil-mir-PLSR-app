@@ -11,6 +11,7 @@ from soil_mir.services.qc_manifest import (
 
 BRUKER_AXIS = np.linspace(3998., 399., 2520)
 PE_AXIS = np.linspace(4000., 450., 3551)
+CROSS_TABLES = {"Cross-instrument summary", "Cross-instrument QC", "Cross-instrument mean diff"}
 BASE_TABLES = {
     "Overview", "Sample QC", "Pairwise QC", "Regional QC", "File QC", "Replicate Diagnosis",
     "Rescan List", "Agreed Spectra", "Review decisions", "Sample Rescan List",
@@ -80,7 +81,7 @@ def test_cross_instrument_table_uses_common_range_and_never_votes(tmp_path, monk
     # The automatic range is the coverage shared by both instruments.
     assert (batch.effective_lower, batch.effective_upper) == (450., 3998.)
     tables = spectral_qc.evaluate_batch(batch, Criteria())
-    assert set(tables) == BASE_TABLES | {"Cross-instrument summary", "Cross-instrument QC"}
+    assert set(tables) == BASE_TABLES | CROSS_TABLES
     summary = tables["Cross-instrument summary"]
     assert summary["Sample ID"].tolist() == ["NSDA-1"]
     row = summary.iloc[0]
@@ -174,3 +175,68 @@ def test_perkinelmer_metadata_checks_warn_without_changing_results(tmp_path):
     assert "Cross-instrument summary" not in tables
     assert set(tables) - {"Spectrum metadata warnings"} == BASE_TABLES
     assert tables["Sample QC"]["Sample QC"].tolist() == ["Pass", "Pass"]
+
+
+def test_cross_instrument_display_shares_one_grid_and_difference(tmp_path, monkeypatch):
+    raw = _mixed()
+    batch = _batch(tmp_path, monkeypatch, raw, expected=None)
+    assert sorted(batch.cross_instrument) == ["NSDA-1"]
+    axis, spectra, instruments = spectral_qc.cross_instrument_spectra(batch, "NSDA-1")
+    assert list(instruments.values()) == ["Bruker"] * 3 + ["PerkinElmer"] * 2
+    assert axis[0] > axis[-1] and axis.max() <= 3998 and axis.min() >= 450
+    assert all(values.shape == axis.shape for values in spectra.values())
+    np.testing.assert_allclose(
+        spectra["NSDA-1_1.sp"],
+        np.interp(axis[::-1], PE_AXIS[::-1], raw["NSDA-1_1.sp"][0][::-1])[::-1])
+    difference = spectral_qc.instrument_mean_difference(spectra, instruments)
+    bruker = np.mean([spectra[f"NSDA-1_{i}_A{i}.0"] for i in (1, 2, 3)], axis=0)
+    pe = np.mean([spectra[f"NSDA-1_{i}.sp"] for i in (1, 2)], axis=0)
+    np.testing.assert_allclose(difference, bruker - pe)
+    snv = spectral_qc.cross_instrument_spectra(batch, "NSDA-1", "SNV")[1]
+    for values in snv.values():
+        assert abs(values.mean()) < 1e-12 and values.std() == pytest.approx(1, rel=1e-3)
+    derivative = spectral_qc.cross_instrument_spectra(batch, "NSDA-1", "1st Derivative", 11, 2)[1]
+    assert set(derivative) == set(spectra)
+    with pytest.raises(ValueError, match="odd SG window"):
+        spectral_qc.cross_instrument_spectra(batch, "NSDA-1", "1st Derivative", 10, 2)
+    with pytest.raises(ValueError, match="Both instruments"):
+        spectral_qc.instrument_mean_difference(
+            {"a.sp": spectra["NSDA-1_1.sp"]}, {"a.sp": "PerkinElmer"})
+    table = spectral_qc.evaluate_batch(batch, Criteria())["Cross-instrument mean diff"]
+    whole = table.loc[(table["Lower"] == axis.min()) & (table["Upper"] == axis.max())].iloc[0]
+    assert whole["Mean difference (AU)"] == pytest.approx(difference.mean())
+    assert (whole["Bruker scans"], whole["PerkinElmer scans"]) == (3, 2)
+    assert not ((table["Lower"] == 3600) & (table["Upper"] == 4000)).any()
+
+
+def test_spectral_qc_page_plots_both_instruments(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    from pe_sp_fixture import write_pe_sp
+    from streamlit.testing.v1 import AppTest
+
+    from soil_mir.io import cache
+
+    raw = _mixed()
+    for name, (values, axis) in raw.items():
+        if name.endswith(".sp"):
+            write_pe_sp(tmp_path / name, values, 4000., 450., sample_name=name[:-5])
+        else:
+            (tmp_path / name).write_bytes(b"opus")
+    monkeypatch.setattr(cache, "read_opus_spectrum",
+                        lambda path, **_: raw[Path(path).name])
+    page = Path(__file__).resolve().parents[1] / "app/pages/1_Spectral_QC.py"
+    app = AppTest.from_file(page, default_timeout=60).run()
+    app.text_input(key="_rc6_value_qc_dir").set_value(str(tmp_path)).run()
+    app.selectbox(key="_rc6_value_qc_count_mode").set_value("Planned count unknown").run()
+    next(w for w in app.button if w.label == "Run QC").click().run()
+    assert not app.exception
+    next(w for w in app.button if w.label == "Open Diagnostics").click().run()
+    assert not app.exception
+    assert app.selectbox(key="_rc6_value_qc_cross_sample").options == ["NSDA-1"]
+    app.radio(key="_rc6_value_qc_cross_method").set_value("1st Derivative").run()
+    assert not app.exception
+    assert not [w for w in app.warning if "Cannot plot" in w.value]
+    # The caption follows both plots and reports the shared range.
+    assert any("Both plots use the wavenumber range" in c.value and "450–3998" in c.value
+               for c in app.caption)

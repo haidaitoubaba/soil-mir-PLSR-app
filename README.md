@@ -57,8 +57,10 @@ QC checks replicates within each instrument, so `NSDA-1030 [Bruker]` and
 `NSDA-1030 [PerkinElmer]` are reviewed separately. Samples scanned on both instruments also get
 **Cross-instrument comparison** tables under Diagnostics and in the report: Pearson r, NRMSE,
 SAM and regional RMSE for every Bruker × PerkinElmer pair, next to each instrument's replicate
-differences and their ratio. Both use the wavenumber range the two instruments share. These
-values are for comparison only; they never change pass/fail results or the scans a decision
+differences and their ratio. Diagnostics also plots all scans of a chosen sample from both
+instruments together (raw, SNV or first derivative) and the Bruker mean minus the PerkinElmer
+mean; the report adds the mean difference by region for every sample. All of these use the
+wavenumber range the two instruments share. These values are for comparison only; they never change pass/fail results or the scans a decision
 strategy keeps. Folders with one instrument show the same results as before.
 Review exports
 copy single-scan files and write selected long-table scans to individual CSV files with a source

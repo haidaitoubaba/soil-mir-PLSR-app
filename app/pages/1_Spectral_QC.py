@@ -26,7 +26,8 @@ from soil_mir.qc import COMPARISON_METHODS, DECISION_STRATEGIES, Criteria, REGIO
 from soil_mir.preprocessing import NO_SG_METHODS, PREPROCESSING_NAMES
 from soil_mir.services.local_paths import choose_local_path, open_local_folder
 from soil_mir.services.spectral_qc import (
-    evaluate_batch, file_inventory, prepare_batch, preview_spectra, recommended_reviews,
+    CROSS_DISPLAY_METHODS, cross_instrument_spectra, evaluate_batch, file_inventory,
+    instrument_mean_difference, prepare_batch, preview_spectra, recommended_reviews,
     report_bytes,
 )
 
@@ -134,6 +135,64 @@ def review_editor(frame, key, file_table):
         )
         if st.form_submit_button("Save table decisions"):
             save_review_edits(edited.to_dict("records"), file_table)
+
+
+INSTRUMENT_COLORS = {"Bruker": "tab:blue", "PerkinElmer": "tab:orange"}
+LINE_STYLES = ("-", "--", ":", "-.")
+
+
+def show_cross_instrument_plots(data):
+    """Overlay both instruments' scans of one sample and their mean difference."""
+    samples = sorted(data.cross_instrument)
+    a, b = st.columns(2)
+    sample = remember_widget(a, "selectbox", "Sample scanned on both instruments",
+                             key="qc_cross_sample", options=samples)
+    method = remember_widget(b, "radio", "Display", key="qc_cross_method",
+                             options=list(CROSS_DISPLAY_METHODS), horizontal=True)
+    window, poly = 11, 2
+    if method == "1st Derivative":
+        a, b = st.columns(2)
+        window = remember_widget(a, "number_input", "SG window (points)",
+                                 key="qc_cross_window", min_value=3, value=11, step=2)
+        poly = remember_widget(b, "number_input", "SG polynomial order",
+                               key="qc_cross_poly", min_value=1, value=2)
+    try:
+        axis, spectra, instruments = cross_instrument_spectra(data, sample, method, window, poly)
+        difference = instrument_mean_difference(spectra, instruments)
+    except ValueError as exc:
+        st.warning(f"Cannot plot {sample}: {exc}")
+        return
+    unit = {"SNV": "Normalized signal", "1st Derivative": "Derivative (per point)"}.get(
+        method, "Absorbance (AU)")
+    fig, ax = plt.subplots()
+    counts = {}
+    for name, values in spectra.items():
+        kind = instruments[name]
+        style = LINE_STYLES[counts.get(kind, 0) % len(LINE_STYLES)]
+        counts[kind] = counts.get(kind, 0) + 1
+        ax.plot(axis, values, color=INSTRUMENT_COLORS[kind], linestyle=style, linewidth=1,
+                label=f"{kind}: {name}")
+    ax.set_title(f"{sample} — Bruker and PerkinElmer scans ({method})")
+    ax.set_xlabel("Wavenumber (cm⁻¹)")
+    ax.set_ylabel(unit)
+    ax.invert_xaxis()
+    ax.legend(fontsize="small")
+    st.pyplot(fig)
+    plt.close(fig)
+    fig, ax = plt.subplots()
+    ax.plot(axis, difference, color="black", linewidth=1)
+    ax.axhline(0, color="grey", linewidth=.8, linestyle="--")
+    ax.set_title(f"{sample} — Bruker mean minus PerkinElmer mean ({method})")
+    ax.set_xlabel("Wavenumber (cm⁻¹)")
+    ax.set_ylabel(f"Difference: {unit}")
+    ax.invert_xaxis()
+    st.pyplot(fig)
+    plt.close(fig)
+    st.caption(
+        f"Both plots use the wavenumber range the two instruments share "
+        f"({axis.min():.0f}–{axis.max():.0f} cm⁻¹). The QC report lists the mean "
+        "difference by region for every sample in the sheet Cross-instrument mean diff."
+    )
 
 
 st.title("Spectral QC")
@@ -766,6 +825,7 @@ elif section == "Diagnostics":
             st.dataframe(cross_summary, hide_index=True)
             with st.expander("Cross-instrument and replicate pairs"):
                 st.dataframe(tables["Cross-instrument QC"], hide_index=True)
+            show_cross_instrument_plots(data)
         st.subheader("Sample inspector")
         sample = remember_widget(st, "selectbox", "Sample ID", key="qc_sample",
                                  options=summary["Sample ID"].tolist())
