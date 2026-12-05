@@ -26,8 +26,10 @@ def _signal(axis, shift=0., noise=0.):
 def _batch(tmp_path, monkeypatch, raw, **kwargs):
     for name in raw:
         (tmp_path / name).write_bytes(b"fixture")
-    monkeypatch.setattr(spectral_qc, "load_spectra_cached",
-                        lambda directory, files, cache_root, **_: ({n: raw[n] for n in files}, None))
+    def load(directory, files, cache_root, **_):
+        return {name: raw[name] for name in files}, None
+
+    monkeypatch.setattr(spectral_qc, "load_spectra_cached", load)
     monkeypatch.setattr(spectral_qc, "_sp_metadata", lambda directory, names: {})
     return spectral_qc.prepare_batch(tmp_path, **kwargs)
 
@@ -145,3 +147,30 @@ def test_model_records_its_spectral_file_format():
     assert source_format(["table.csv::A_1.0"]) == "csv"
     assert source_format(["A_1.sp", "A_1_H1.0"]) == "mixed"
     assert source_format([]) == "unknown"
+
+
+def test_perkinelmer_metadata_checks_warn_without_changing_results(tmp_path):
+    from pe_sp_fixture import write_pe_sp
+
+    axis = np.linspace(4000., 450., 3551)
+    corrected = "Corrección atmosférica"
+    write_pe_sp(tmp_path / "NSDA-1030_1.sp", _signal(axis), 4000., 450.,
+                sample_name="nsda-1030a", history=corrected)
+    write_pe_sp(tmp_path / "NSDA-1030_2.sp", _signal(axis, noise=.001), 4000., 450.,
+                sample_name="nsda-1031b", history=corrected)
+    write_pe_sp(tmp_path / "NSDA-1031_1.sp", _signal(axis, 1.), 4000., 450.,
+                sample_name="nsda-1031a", history="Scan acquired")
+    coarse = np.linspace(4000., 450., 1776)
+    write_pe_sp(tmp_path / "NSDA-1031_2.sp", _signal(coarse, 1., .001), 4000., 450.,
+                sample_name="NSDA-1031_2", history=corrected)
+    batch = spectral_qc.prepare_batch(tmp_path, expected=2)
+    tables = spectral_qc.evaluate_batch(batch, Criteria())
+    warnings = tables["Spectrum metadata warnings"]
+    assert sorted(zip(warnings["File Name"], warnings["Warning"])) == [
+        ("NSDA-1030_2.sp", "Sample name in file differs from file name"),
+        ("NSDA-1031_1.sp", "Atmospheric correction differs within the batch"),
+        ("NSDA-1031_2.sp", "Wavenumber spacing differs within the batch"),
+    ]
+    assert "Cross-instrument summary" not in tables
+    assert set(tables) - {"Spectrum metadata warnings"} == BASE_TABLES
+    assert tables["Sample QC"]["Sample QC"].tolist() == ["Pass", "Pass"]

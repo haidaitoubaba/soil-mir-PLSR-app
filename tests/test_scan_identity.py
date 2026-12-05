@@ -46,6 +46,17 @@ def test_no_rule_and_opus_suffix_never_becomes_a_replicate():
     assert scan is None and "greater than zero" in reason
 
 
+@pytest.mark.parametrize("filename,sample,replicate", [
+    ("NSDA-1030_1.sp", "NSDA-1030", 1),
+    ("NSDA-1030_1.SP", "NSDA-1030", 1),
+    ("NSDA-1030-noCO2_2.sp", "NSDA-1030-noCO2", 2),
+])
+def test_auto_groups_perkinelmer_filenames(filename, sample, replicate):
+    scan, rule = match_filename(filename)
+    assert scan == Scan(filename, sample, replicate)
+    assert rule == scan.rule == "Sample_Replicate"
+
+
 def test_custom_templates_and_legacy_regular_expressions():
     assert parse_filename("p.00-03_H1.7", "p.{sample}-{rep}_{well}") == (
         Scan("p.00-03_H1.7", "00", 3, "H1")

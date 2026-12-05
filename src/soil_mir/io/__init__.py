@@ -1,1 +1,1 @@
-"""Input/output helpers for reference workbooks and OPUS spectra."""
+"""Input/output helpers for reference workbooks and spectra."""

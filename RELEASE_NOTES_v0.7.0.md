@@ -1,0 +1,32 @@
+# Soil MIR PLSR v0.7.0
+
+## PerkinElmer `.sp` spectra
+
+- Spectral QC, Modeling Data, Cleanup, Run and Predict now read PerkinElmer Spectrum Two `.sp` files directly. Converting them to CSV first is no longer needed. A folder can hold `.sp`, Bruker OPUS and CSV files together.
+- Each `.sp` file must contain absorbance in cm⁻¹. A file with another unit, or a damaged file, is reported by name and is not used.
+- Name replicate scans with numbers, for example `NSDA-1030_1.sp` and `NSDA-1030_2.sp`, so QC can group them by sample.
+- `.sp` files do not record the number of co-added scans. When Quick Compare uses the **Sample average** reference, each `.sp` scan gets weight 1.
+- Saved models record the spectral file format they were trained on.
+
+## Checks on PerkinElmer files
+
+Spectral QC shows a warning, without changing any QC result, when:
+
+- the sample name stored inside an `.sp` file does not match its file name;
+- some `.sp` scans in the batch had atmospheric correction applied and others did not;
+- `.sp` scans in the batch use different wavenumber spacings.
+
+## Comparing Bruker and PerkinElmer scans of the same samples
+
+- When one QC folder holds Bruker OPUS (`.0`) and PerkinElmer (`.sp`) scans, replicates are still checked within each instrument. Samples appear as, for example, `NSDA-1030 [Bruker]` and `NSDA-1030 [PerkinElmer]`.
+- Samples scanned on both instruments get a **Cross-instrument comparison** under Diagnostics and in the QC report. For every Bruker × PerkinElmer pair it lists Pearson r, NRMSE, SAM and regional RMSE. Each sample also shows the replicate differences of both instruments and how many times larger the cross-instrument difference is.
+- The comparison uses the wavenumber range both instruments cover (for the current Bruker files, up to 3998 cm⁻¹). It gives numbers only. It never changes pass/fail results or which scans a decision strategy keeps.
+- Folders with only one instrument give the same QC results as v0.6.0.
+
+## Verification
+
+The full automated suite passed 461 tests; one optional test that needs the local spectra was skipped there and passed when run with them. Locally, all 247 `.sp` files with a matching PerkinElmer CSV export gave the same wavenumbers and the same absorbance to the four decimals of the CSV. Spectral QC of the 147 Bruker OPUS scans gave identical tables before and after this change.
+
+## Downloads
+
+Download the Windows ZIP or macOS TAR.GZ and extract it into a writable folder. On Windows, open `run_app.bat`. On macOS, open `run_app.command`. The distributions require Python 3.10 or newer and internet access on first launch to install dependencies. `SHA256SUMS.txt` contains the archive checksums.

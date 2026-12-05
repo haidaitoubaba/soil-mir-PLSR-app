@@ -182,7 +182,8 @@ if section == "Setup":
                     state.rc7_qc_source_mode = "independent"
             except RuntimeError as exc:
                 st.warning(str(exc))
-        directory = remember_widget(a, "text_input", "Spectra source folder (OPUS / CSV / PerkinElmer .sp)",
+        directory = remember_widget(a, "text_input",
+                                    "Spectra source folder (OPUS / CSV / PerkinElmer .sp)",
                                     key="qc_dir")
         if directory.strip():
             state.rc7_qc_source_mode = "independent"
@@ -644,9 +645,11 @@ if section == "Overview":
             )
     metadata_warnings = tables.get("Spectrum metadata warnings")
     if metadata_warnings is not None:
+        flagged = metadata_warnings["File Name"].nunique()
         st.warning(
-            f"{metadata_warnings['File Name'].nunique()} PerkinElmer .sp scans need a check: the sample name stored "
-            "in the file, the atmospheric correction or the wavenumber spacing differs. "
+            f"{flagged} PerkinElmer .sp {'scan needs' if flagged == 1 else 'scans need'} a check: "
+            "the sample name stored in the file, the atmospheric correction or the wavenumber "
+            "spacing differs. "
             "QC results are not changed by these checks."
         )
         with st.expander("PerkinElmer file checks"):

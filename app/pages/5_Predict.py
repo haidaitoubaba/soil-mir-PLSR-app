@@ -251,7 +251,8 @@ if model_path:
 
 if section == "Input Data":
     spectra_dir = path_widget(
-        "External spectra source folder (OPUS / CSV / PerkinElmer .sp)", "soil_mir_predict_spectra_input",
+        "External spectra source folder (OPUS / CSV / PerkinElmer .sp)",
+        "soil_mir_predict_spectra_input",
         kind="directory", prompt="Choose external spectra folder",
         placeholder="/path/to/external/spectra",
     )
