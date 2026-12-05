@@ -56,7 +56,8 @@ When one folder holds Bruker OPUS (`.0`) and PerkinElmer (`.sp`) scans of the sa
 QC checks replicates within each instrument, so `NSDA-1030 [Bruker]` and
 `NSDA-1030 [PerkinElmer]` are reviewed separately. Samples scanned on both instruments also get
 **Cross-instrument comparison** tables under Diagnostics and in the report: Pearson r, NRMSE,
-SAM and regional RMSE for every Bruker × PerkinElmer pair, next to each instrument's replicate
+SAM and regional RMSE (edge regions cut to the shared range, as the column name shows) for
+every Bruker × PerkinElmer pair, next to each instrument's replicate
 differences and their ratio. Diagnostics also plots all scans of a chosen sample from both
 instruments together (raw, SNV or first derivative) and the Bruker mean minus the PerkinElmer
 mean; the report adds the mean difference by region for every sample. All of these use the

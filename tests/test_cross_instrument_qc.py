@@ -99,9 +99,11 @@ def test_cross_instrument_table_uses_common_range_and_never_votes(tmp_path, monk
     assert set(cross["Instrument A"]) == {"Bruker"} and set(cross["Instrument B"]) == {
         "PerkinElmer"}
     assert cross["Reason"].eq("").all() and cross["NRMSE (%)"].notna().all()
-    # The 3600-4000 region is not fully covered by the Bruker scans.
-    assert cross["RMSE 3600–4000 cm⁻¹ (AU)"].isna().all()
-    assert cross["RMSE 600–1500 cm⁻¹ (AU)"].notna().all()
+    # Edge regions use the part both instruments cover; the label shows that range.
+    assert not any(c in pairs for c in ("RMSE 3600–4000 cm⁻¹ (AU)", "RMSE 400–600 cm⁻¹ (AU)"))
+    for column in ("RMSE 3600–3998 cm⁻¹ (AU)", "RMSE 450–600 cm⁻¹ (AU)",
+                   "RMSE 600–1500 cm⁻¹ (AU)"):
+        assert pairs[column].notna().all()
     assert "Pass" not in set(pairs.columns) and "Pair QC" not in set(pairs.columns)
     # Replicate QC of the Bruker scans is identical to a Bruker-only folder on the same range.
     bruker = {name: value for name, value in raw.items() if name.endswith(".0")}
@@ -133,6 +135,43 @@ def test_manual_range_beyond_bruker_coverage_still_compares_instruments(tmp_path
     row = tables["Cross-instrument summary"].iloc[0]
     assert (row["Aligned minimum"], row["Aligned maximum"]) == (600., pytest.approx(3998.))
     assert row["Cross-instrument pairs"] == 6
+
+
+def test_cross_regional_rmse_uses_the_partial_overlap(tmp_path, monkeypatch):
+    batch = _batch(tmp_path, monkeypatch, _mixed(), expected=None)
+    tables = spectral_qc.evaluate_batch(batch, Criteria())
+    entries, _, (grid, aligned) = batch.cross_instrument["NSDA-1"]
+    a, b = "NSDA-1_1_A1.0", "NSDA-1_2.sp"
+    row = tables["Cross-instrument QC"].set_index(["File A", "File B"]).loc[(a, b)]
+    for low, high, label in ((3600, 4000, "3600–3998"), (400, 600, "450–600")):
+        mask = (grid >= max(low, grid.min())) & (grid <= min(high, grid.max()))
+        expected = np.sqrt(np.mean((aligned[a][mask] - aligned[b][mask]) ** 2))
+        assert row[f"RMSE {label} cm⁻¹ (AU)"] == pytest.approx(expected, rel=1e-12)
+    # Fully covered regions keep the value pair QC gives them.
+    metrics = next(m for x, y, m, *_ in entries if (x.filename, y.filename) == (a, b))
+    assert row["RMSE 600–1500 cm⁻¹ (AU)"] == metrics["regional"][(600, 1500)]
+    assert row["Reason"] == ""
+    diff = tables["Cross-instrument mean diff"]
+    assert ((diff["Lower"] == 3600) & np.isclose(diff["Upper"], 3998.)).sum() == 1
+    assert ((diff["Lower"] == 450) & (diff["Upper"] == 600)).sum() == 1
+
+
+def test_cross_region_outside_the_compared_range_stays_empty(tmp_path, monkeypatch):
+    batch = _batch(tmp_path, monkeypatch, _mixed(), expected=None, range_mode="manual",
+                   lower=600., upper=3998.)
+    tables = spectral_qc.evaluate_batch(batch, Criteria())
+    pairs = tables["Cross-instrument QC"]
+    assert pairs["RMSE 400–600 cm⁻¹ (AU)"].isna().all()
+    assert pairs["RMSE 3600–3998 cm⁻¹ (AU)"].notna().all()
+    assert pairs["Reason"].str.contains(
+        "Regional RMSE 400–600 cm⁻¹ not computed: fewer than 10 points of it lie in the "
+        "compared range 600–3998 cm⁻¹").all()
+    assert not (tables["Cross-instrument mean diff"]["Upper"] == 600).any()
+    # A sliver of overlap below the minimum point count is reported, not computed.
+    narrow = _batch(tmp_path, monkeypatch, _mixed(), expected=None, range_mode="manual",
+                    lower=595., upper=3998.)
+    column = spectral_qc.evaluate_batch(narrow, Criteria())["Cross-instrument QC"]
+    assert column["RMSE 595–600 cm⁻¹ (AU)"].isna().all()
 
 
 def test_single_instrument_batches_report_no_cross_instrument_tables(tmp_path, monkeypatch):

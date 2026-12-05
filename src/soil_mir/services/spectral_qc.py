@@ -383,9 +383,41 @@ def _metadata_warnings(batch):
     return rows
 
 
+# Fewest shared grid points for a regional value in the cross-instrument tables.
+CROSS_REGION_MIN_POINTS = 10
+
+
+def _cross_regions(batch):
+    """QC regions clipped to the range every cross-instrument sample shares.
+
+    Returns (region, used bounds or None, label). Labels show the range actually used,
+    so every row of a table shares one set of columns. A region with no shared range
+    keeps its nominal label and stays empty.
+    """
+    grids = [grid for _, _, (grid, _) in batch.cross_instrument.values() if grid is not None]
+    low_all = max((float(g.min()) for g in grids), default=None)
+    high_all = min((float(g.max()) for g in grids), default=None)
+    regions = []
+    for low, high in batch.regions:
+        used = None
+        if grids and max(low, low_all) < min(high, high_all):
+            used = (max(low, low_all), min(high, high_all))
+        shown = used or (low, high)
+        regions.append(((low, high), used, f"{shown[0]:.0f}–{shown[1]:.0f} cm⁻¹"))
+    return regions
+
+
+def _region_mask(grid, used):
+    if grid is None or used is None:
+        return None
+    mask = (grid >= used[0]) & (grid <= used[1])
+    return mask if mask.sum() >= CROSS_REGION_MIN_POINTS else None
+
+
 def _cross_instrument_tables(batch):
     pair_rows, summary_rows = [], []
-    for sample, (entries, error, _) in sorted(batch.cross_instrument.items()):
+    regions = _cross_regions(batch)
+    for sample, (entries, error, (_, aligned)) in sorted(batch.cross_instrument.items()):
         within = {BRUKER: [], PERKINELMER: []}
         cross = []
         for a, b, m, reason, grid in entries:
@@ -405,10 +437,22 @@ def _cross_instrument_tables(batch):
                 "Aligned maximum": float(grid.max()) if grid is not None else None,
                 "Aligned spacing": float(np.median(np.diff(grid))) if grid is not None else None,
             }
-            for low, high in batch.regions:
-                row[f"RMSE {low:g}–{high:g} cm⁻¹ (AU)"] = (
-                    m["regional"].get((low, high)) if m else None
-                )
+            skipped = []
+            for _, used, label in regions:
+                mask = _region_mask(grid, used)
+                value = None
+                if m and mask is not None:
+                    delta = aligned[a.filename][mask] - aligned[b.filename][mask]
+                    value = float(np.sqrt(np.mean(delta ** 2)))
+                elif m:
+                    skipped.append(label)
+                row[f"RMSE {label} (AU)"] = value
+            if skipped:
+                reason = "; ".join(filter(None, [reason, (
+                    f"Regional RMSE {', '.join(skipped)} not computed: fewer than "
+                    f"{CROSS_REGION_MIN_POINTS} points of it lie in the compared range "
+                    f"{grid.min():.0f}–{grid.max():.0f} cm⁻¹"
+                )]))
             row["Reason"] = reason
             pair_rows.append(row)
             if m is not None:
@@ -447,17 +491,16 @@ def _cross_instrument_tables(batch):
 def _cross_instrument_mean_differences(batch):
     """Regional mean of (Bruker mean − PerkinElmer mean) raw absorbance per sample."""
     rows = []
+    regions = [used for _, used, _ in _cross_regions(batch) if used is not None]
     for sample in sorted(batch.cross_instrument):
         try:
             axis, spectra, instruments = cross_instrument_spectra(batch, sample)
             difference = instrument_mean_difference(spectra, instruments)
         except ValueError:
             continue
-        step = float(np.median(np.abs(np.diff(axis))))
-        for low, high in ((float(axis.min()), float(axis.max())), *batch.regions):
-            covered = axis.min() - low < step and high - axis.max() < step
-            mask = (axis >= low) & (axis <= high)
-            if not covered or mask.sum() < 2:
+        for low, high in ((float(axis.min()), float(axis.max())), *regions):
+            mask = _region_mask(axis, (low, high))
+            if mask is None:
                 continue
             values = difference[mask]
             rows.append({
