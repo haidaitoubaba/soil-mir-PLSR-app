@@ -24,7 +24,7 @@ def render_home():
 
     st.subheader("Standalone spectral quality control")
     st.page_link("pages/1_Spectral_QC.py", label="Spectral QC", icon=":material/document_scanner:")
-    st.caption("Compare OPUS or CSV replicate spectra without reference values or model training.")
+    st.caption("Compare OPUS, CSV or PerkinElmer .sp replicate spectra without reference values or model training.")
 
     st.subheader("Calibration")
     cleanup, modeling_data = st.columns(2)

@@ -24,7 +24,7 @@ KEY = "pca_workbench"
 def browse_local_path(field: str) -> str | None:
     prompts = {
         "workbook": ("file", "Choose the original reference Excel"),
-        "spectra": ("directory", "Choose the OPUS / CSV spectra folder"),
+        "spectra": ("directory", "Choose the OPUS / CSV / PerkinElmer .sp spectra folder"),
         "output": ("directory", "Choose the Cleanup output folder"),
         "session": ("file", "Choose session.json in a saved Cleanup session folder"),
     }

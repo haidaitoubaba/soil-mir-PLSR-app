@@ -1,4 +1,4 @@
-"""Create Cleanup v1 sessions from local reference workbooks and OPUS or CSV spectra."""
+"""Create Cleanup v1 sessions from local reference workbooks and OPUS, CSV or .sp spectra."""
 
 from collections import Counter
 from dataclasses import dataclass
@@ -140,7 +140,7 @@ def inspect_inputs(workbook_path, spectra_path, output_path):
     parent = local_path(output_path, "session output folder", directory=True)
     filenames = set(list_spectrum_names(spectra))
     if not filenames:
-        raise ValueError(f"No OPUS or CSV spectra were found in {spectra}.")
+        raise ValueError(f"No OPUS, CSV or PerkinElmer .sp spectra were found in {spectra}.")
     original = workbook.read_bytes()
     frames, configs, properties = {}, {}, []
     with pd.ExcelFile(BytesIO(original), engine="openpyxl") as book:

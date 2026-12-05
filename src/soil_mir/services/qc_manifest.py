@@ -83,10 +83,44 @@ def resolve_expected(groups, expected=3, mapping=None, expected_overrides=None):
             raise ValueError(f"Expected replicates override refers to an absent sample: {sample}")
         validate_expected(count)
         plans[sample] = count
-    return {sample: plans.get(sample, expected) for sample in groups}
+    # An instrument group inherits the mapping plan of its physical sample.
+    return {sample: plans.get(sample, plans.get(scans[0].sample if scans else sample, expected))
+            for sample, scans in groups.items()}
+
+
+BRUKER, PERKINELMER, CSV_SOURCE = "Bruker", "PerkinElmer", "CSV"
+
+
+def scan_instrument(name):
+    """Identify the instrument from the source file format."""
+    suffix = source_path(".", name).suffix.lower()
+    if suffix == ".sp":
+        return PERKINELMER
+    return BRUKER if suffix[1:].isdigit() else CSV_SOURCE
+
+
+def split_instruments(groups):
+    """Keep replicate QC within one instrument when PerkinElmer scans join other formats.
+
+    Without PerkinElmer .sp scans, or with .sp scans only, groups are returned unchanged.
+    """
+    kinds = {scan.filename: scan_instrument(scan.filename)
+             for scans in groups.values() for scan in scans}
+    if PERKINELMER not in kinds.values() or len(set(kinds.values())) < 2:
+        return groups
+    split = {}
+    for sample, scans in groups.items():
+        for scan in scans:
+            split.setdefault(f"{sample} [{kinds[scan.filename]}]", []).append(scan)
+    return split
 
 
 def resolve_groups(names, pattern, mapping=None, *, embedded=None):
+    groups, unmatched, detected = _resolve_groups(names, pattern, mapping, embedded=embedded)
+    return split_instruments(groups), unmatched, detected
+
+
+def _resolve_groups(names, pattern, mapping=None, *, embedded=None):
     if mapping is None and embedded and pattern == "Auto":
         native = {name: row for name, row in embedded.items() if row.get("sample_id")}
         if native:

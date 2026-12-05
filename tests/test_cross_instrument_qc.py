@@ -1,0 +1,147 @@
+import numpy as np
+import pandas as pd
+import pytest
+
+from soil_mir.qc import Criteria, Scan
+from soil_mir.services import spectral_qc
+from soil_mir.services.calibration import source_format
+from soil_mir.services.qc_manifest import (
+    resolve_expected, resolve_groups, scan_instrument, split_instruments,
+)
+
+BRUKER_AXIS = np.linspace(3998., 399., 2520)
+PE_AXIS = np.linspace(4000., 450., 3551)
+BASE_TABLES = {
+    "Overview", "Sample QC", "Pairwise QC", "Regional QC", "File QC", "Replicate Diagnosis",
+    "Rescan List", "Agreed Spectra", "Review decisions", "Sample Rescan List",
+    "Method Comparison", "USDA Scan Scores", "Threshold Sensitivity", "Settings",
+    "Threshold diagnostics",
+}
+
+
+def _signal(axis, shift=0., noise=0.):
+    return 1 + .3 * np.sin(axis / 150. + shift) + noise * np.cos(axis / 37.)
+
+
+def _batch(tmp_path, monkeypatch, raw, **kwargs):
+    for name in raw:
+        (tmp_path / name).write_bytes(b"fixture")
+    monkeypatch.setattr(spectral_qc, "load_spectra_cached",
+                        lambda directory, files, cache_root, **_: ({n: raw[n] for n in files}, None))
+    monkeypatch.setattr(spectral_qc, "_sp_metadata", lambda directory, names: {})
+    return spectral_qc.prepare_batch(tmp_path, **kwargs)
+
+
+def _mixed():
+    raw = {f"NSDA-1_{i}_A{i}.0": (_signal(BRUKER_AXIS, noise=.002 * i), BRUKER_AXIS)
+           for i in (1, 2, 3)}
+    raw.update({f"NSDA-2_{i}_B{i}.0": (_signal(BRUKER_AXIS, 1., .002 * i), BRUKER_AXIS)
+                for i in (1, 2, 3)})
+    raw.update({f"NSDA-1_{i}.sp": (_signal(PE_AXIS, .05, .004 * i), PE_AXIS) for i in (1, 2)})
+    return raw
+
+
+def test_instrument_follows_file_format():
+    assert scan_instrument("NSDA-1030_1_D4.0") == "Bruker"
+    assert scan_instrument("NSDA-1030_1.SP") == "PerkinElmer"
+    assert scan_instrument("batch.csv::NSDA-1030_1.sp") == "CSV"
+    opus_csv = {"1": [Scan("1_1.0", "1", 1), Scan("1_2.csv", "1", 2)]}
+    assert split_instruments(opus_csv) is opus_csv
+    sp_only = {"1": [Scan("1_1.sp", "1", 1), Scan("1_2.sp", "1", 2)]}
+    assert split_instruments(sp_only) is sp_only
+
+
+def test_mixed_folder_keeps_replicate_qc_within_each_instrument():
+    names = ["NSDA-1030_1_D4.0", "NSDA-1030_2_D5.0", "NSDA-1030_1.sp", "NSDA-1030_2.sp"]
+    groups, unmatched, _ = resolve_groups(names, "Auto")
+    assert not unmatched
+    assert {key: sorted(s.filename for s in scans) for key, scans in groups.items()} == {
+        "NSDA-1030 [Bruker]": ["NSDA-1030_1_D4.0", "NSDA-1030_2_D5.0"],
+        "NSDA-1030 [PerkinElmer]": ["NSDA-1030_1.sp", "NSDA-1030_2.sp"],
+    }
+    mapping = {name: {"sample": "NSDA-1030", "replicate": i % 2 + 1, "well": "", "expected": 2}
+               for i, name in enumerate(names)}
+    mapped, _, _ = resolve_groups(names, "Auto", mapping)
+    assert resolve_expected(mapped, 3, mapping) == {
+        "NSDA-1030 [Bruker]": 2, "NSDA-1030 [PerkinElmer]": 2,
+    }
+    assert resolve_expected(mapped, 3, mapping, {"NSDA-1030 [PerkinElmer]": 3}) == {
+        "NSDA-1030 [Bruker]": 2, "NSDA-1030 [PerkinElmer]": 3,
+    }
+
+
+def test_cross_instrument_table_uses_common_range_and_never_votes(tmp_path, monkeypatch):
+    raw = _mixed()
+    (tmp_path / "mixed").mkdir()
+    batch = _batch(tmp_path / "mixed", monkeypatch, raw, expected=None)
+    assert set(batch.groups) == {"NSDA-1 [Bruker]", "NSDA-1 [PerkinElmer]", "NSDA-2 [Bruker]"}
+    # The automatic range is the coverage shared by both instruments.
+    assert (batch.effective_lower, batch.effective_upper) == (450., 3998.)
+    tables = spectral_qc.evaluate_batch(batch, Criteria())
+    assert set(tables) == BASE_TABLES | {"Cross-instrument summary", "Cross-instrument QC"}
+    summary = tables["Cross-instrument summary"]
+    assert summary["Sample ID"].tolist() == ["NSDA-1"]
+    row = summary.iloc[0]
+    assert (row["Bruker scans"], row["PerkinElmer scans"], row["Cross-instrument pairs"]) == (
+        3, 2, 6)
+    assert row["Aligned minimum"] >= 450 and row["Aligned maximum"] <= 3998
+    assert row["Median cross-instrument NRMSE (%)"] > row["Median replicate NRMSE (%)"] > 0
+    assert row["Cross ÷ replicate NRMSE"] == pytest.approx(
+        row["Median cross-instrument NRMSE (%)"] / row["Median replicate NRMSE (%)"])
+    pairs = tables["Cross-instrument QC"]
+    assert pairs["Comparison"].value_counts().to_dict() == {
+        "Cross-instrument": 6, "Bruker replicate": 3, "PerkinElmer replicate": 1,
+    }
+    cross = pairs.loc[pairs["Comparison"] == "Cross-instrument"]
+    assert set(cross["Instrument A"]) == {"Bruker"} and set(cross["Instrument B"]) == {
+        "PerkinElmer"}
+    assert cross["Reason"].eq("").all() and cross["NRMSE (%)"].notna().all()
+    # The 3600-4000 region is not fully covered by the Bruker scans.
+    assert cross["RMSE 3600–4000 cm⁻¹ (AU)"].isna().all()
+    assert cross["RMSE 600–1500 cm⁻¹ (AU)"].notna().all()
+    assert "Pass" not in set(pairs.columns) and "Pair QC" not in set(pairs.columns)
+    # Replicate QC of the Bruker scans is identical to a Bruker-only folder on the same range.
+    bruker = {name: value for name, value in raw.items() if name.endswith(".0")}
+    (tmp_path / "bruker").mkdir()
+    alone = _batch(tmp_path / "bruker", monkeypatch, bruker, expected=None)
+    assert set(alone.groups) == {"NSDA-1", "NSDA-2"} and not alone.cross_instrument
+    mixed_manual = _batch(tmp_path / "mixed", monkeypatch, raw, expected=None,
+                          range_mode="manual", lower=600., upper=3998.)
+    alone_manual = _batch(tmp_path / "bruker", monkeypatch, bruker, expected=None,
+                          range_mode="manual", lower=600., upper=3998.)
+    for criteria in (Criteria(), Criteria(decision_strategy="Best passing pair", similarity=99.99)):
+        left = spectral_qc.evaluate_batch(mixed_manual, criteria)
+        right = spectral_qc.evaluate_batch(alone_manual, criteria)
+        for table in ("Sample QC", "File QC", "Pairwise QC"):
+            a = left[table].loc[left[table]["Sample ID"].isin(["NSDA-1 [Bruker]",
+                                                              "NSDA-2 [Bruker]"])]
+            b = right[table].copy()
+            b["Sample ID"] = b["Sample ID"] + " [Bruker]"
+            pd.testing.assert_frame_equal(a.reset_index(drop=True), b.reset_index(drop=True))
+
+
+def test_manual_range_beyond_bruker_coverage_still_compares_instruments(tmp_path, monkeypatch):
+    batch = _batch(tmp_path, monkeypatch, _mixed(), expected=None, range_mode="manual",
+                   lower=600., upper=4000.)
+    tables = spectral_qc.evaluate_batch(batch, Criteria())
+    # Bruker replicate QC keeps its existing coverage error; the comparison uses 600-3998.
+    bruker = tables["Sample QC"].set_index("Sample ID").loc["NSDA-1 [Bruker]"]
+    assert bruker["Sample QC"] == "Incomplete"
+    row = tables["Cross-instrument summary"].iloc[0]
+    assert (row["Aligned minimum"], row["Aligned maximum"]) == (600., pytest.approx(3998.))
+    assert row["Cross-instrument pairs"] == 6
+
+
+def test_single_instrument_batches_report_no_cross_instrument_tables(tmp_path, monkeypatch):
+    raw = {f"S-1_{i}.sp": (_signal(PE_AXIS, noise=.001 * i), PE_AXIS) for i in (1, 2, 3)}
+    batch = _batch(tmp_path, monkeypatch, raw)
+    assert set(batch.groups) == {"S-1"} and batch.cross_instrument == {}
+    assert set(spectral_qc.evaluate_batch(batch, Criteria())) == BASE_TABLES
+
+
+def test_model_records_its_spectral_file_format():
+    assert source_format(["A_1.sp", "A_2.SP"]) == "perkinelmer_sp"
+    assert source_format(["A_1_H1.0", "A_2_H2.12"]) == "bruker_opus"
+    assert source_format(["table.csv::A_1.0"]) == "csv"
+    assert source_format(["A_1.sp", "A_1_H1.0"]) == "mixed"
+    assert source_format([]) == "unknown"

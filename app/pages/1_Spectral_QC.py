@@ -137,7 +137,8 @@ def review_editor(frame, key, file_table):
 
 
 st.title("Spectral QC")
-st.caption("Standalone OPUS and CSV replicate consistency checks. No reference values required.")
+st.caption("Standalone OPUS, CSV and PerkinElmer .sp replicate consistency checks. "
+           "No reference values required.")
 st.info(
     "Use one measurement batch per folder. A consistency pass is not proof of chemical "
     "accuracy or correct sample identity. Original spectra are never changed."
@@ -169,8 +170,8 @@ if section == "Setup":
     else:
         if not applied_directory(state):
             st.caption(
-                "Use Independent to check an OPUS or CSV folder. Apply inputs in Modeling Data "
-                "to link its spectra source folder."
+                "Use Independent to check an OPUS, CSV or PerkinElmer .sp folder. "
+                "Apply inputs in Modeling Data to link its spectra source folder."
             )
         a, b = st.columns([5, 1], vertical_alignment="bottom")
         if b.button("Browse", key="qc_browse"):
@@ -181,7 +182,7 @@ if section == "Setup":
                     state.rc7_qc_source_mode = "independent"
             except RuntimeError as exc:
                 st.warning(str(exc))
-        directory = remember_widget(a, "text_input", "Spectra source folder (OPUS / CSV)",
+        directory = remember_widget(a, "text_input", "Spectra source folder (OPUS / CSV / PerkinElmer .sp)",
                                     key="qc_dir")
         if directory.strip():
             state.rc7_qc_source_mode = "independent"
@@ -250,7 +251,7 @@ if section == "Setup":
                 st, "text_input", "Filename template", key="qc_filename_template",
                 value="{sample}-{well}-{rep}",
                 help="Examples: {sample}-{well}-{rep} or {sample}XS{rep}. "
-                     "Numeric OPUS and .csv extensions are ignored.",
+                     "Numeric OPUS, .csv and .sp extensions are ignored.",
             )
         else:
             pattern = remember_widget(
@@ -274,7 +275,8 @@ if section == "Setup":
     else:
         lower, upper = None, None
         st.caption(
-            "Uses OPUS absorbance metadata or the measured CSV wavenumber column. "
+            "Uses OPUS absorbance metadata, the PerkinElmer .sp wavenumber range or the measured "
+            "CSV wavenumber column. "
             "Uses the common measured interval across readable, matched scans, without nominal "
             "bounds or extrapolation for pairwise Pearson and regional diagnostics."
         )
@@ -385,7 +387,7 @@ if section == "Setup":
         st.error(str(exc))
         st.stop()
     if not directory.strip():
-        st.info("Choose an OPUS or CSV folder to preview sample grouping.")
+        st.info("Choose an OPUS, CSV or PerkinElmer .sp folder to preview sample grouping.")
         st.stop()
     try:
         directory = str(Path(directory).expanduser().resolve())
@@ -640,6 +642,15 @@ if section == "Overview":
                 "The common interval is used for pairwise diagnostics. See the sample inspector "
                 "for the points and range used by Quick Compare."
             )
+    metadata_warnings = tables.get("Spectrum metadata warnings")
+    if metadata_warnings is not None:
+        st.warning(
+            f"{metadata_warnings['File Name'].nunique()} PerkinElmer .sp scans need a check: the sample name stored "
+            "in the file, the atmospheric correction or the wavenumber spacing differs. "
+            "QC results are not changed by these checks."
+        )
+        with st.expander("PerkinElmer file checks"):
+            st.dataframe(metadata_warnings, hide_index=True)
     if int(overview["Evaluable samples"]) == 0:
         st.metric("Sample pass rate", "N/A")
         st.warning(
@@ -740,6 +751,18 @@ elif section == "Diagnostics":
                 ax.set_ylabel("Samples")
                 col.pyplot(fig)
                 plt.close(fig)
+        cross_summary = tables.get("Cross-instrument summary")
+        if cross_summary is not None:
+            st.subheader("Cross-instrument comparison")
+            st.caption(
+                "Samples scanned on both Bruker (OPUS .0) and PerkinElmer (.sp). Each sample's "
+                "scans are compared on their common wavenumber range. The ratio divides the "
+                "cross-instrument difference by the replicate difference on the same range. "
+                "These values are for comparison only and do not affect pass/fail results."
+            )
+            st.dataframe(cross_summary, hide_index=True)
+            with st.expander("Cross-instrument and replicate pairs"):
+                st.dataframe(tables["Cross-instrument QC"], hide_index=True)
         st.subheader("Sample inspector")
         sample = remember_widget(st, "selectbox", "Sample ID", key="qc_sample",
                                  options=summary["Sample ID"].tolist())
