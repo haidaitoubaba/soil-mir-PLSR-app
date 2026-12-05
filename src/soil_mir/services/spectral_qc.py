@@ -17,6 +17,9 @@ from soil_mir.io.spectra import csv_identities, load_spectra_cached, read_spectr
 from soil_mir.io.opus import resample_spectrum, validate_wavenumbers
 from soil_mir.quick_compare import REPLICATE_1, SAMPLE_AVERAGE, read_scan_weights, score_group
 from soil_mir.preprocessing import fit_transform_preprocessor
+from soil_mir.services.metric_guide import (
+    BAND_COLUMN, BAND_EXCEL_FILLS, RATIO_COLUMN, guide_table, ratio_band,
+)
 from soil_mir.services.qc_manifest import (
     BRUKER, PERKINELMER, decision_source, digest_file, resolve_expected, resolve_groups,
     scan_instrument,
@@ -427,6 +430,7 @@ def _cross_instrument_tables(batch):
                 "Sample ID": sample, "Comparison": kind,
                 "Instrument A": first, "File A": a.filename,
                 "Instrument B": second, "File B": b.filename,
+                RATIO_COLUMN: None, BAND_COLUMN: None,
                 "Pearson r (%)": m["r"] * 100 if m else None,
                 "RMSE (AU)": m["rmse"] if m else None,
                 "NRMSE (%)": m["nrmse"] if m else None,
@@ -470,14 +474,13 @@ def _cross_instrument_tables(batch):
             "Bruker scans": sum(scan_instrument(n) == BRUKER for n in names),
             "PerkinElmer scans": sum(scan_instrument(n) == PERKINELMER for n in names),
             "Cross-instrument pairs": len(cross),
+            RATIO_COLUMN: None, BAND_COLUMN: None, "Replicate basis": None,
             "Median cross-instrument Pearson r (%)": median(cross, "r", 100),
             "Median cross-instrument NRMSE (%)": cross_nrmse,
             "Median cross-instrument SAM (degrees)": cross_sam,
             "Median Bruker replicate NRMSE (%)": median(within[BRUKER], "nrmse"),
             "Median PerkinElmer replicate NRMSE (%)": median(within[PERKINELMER], "nrmse"),
             "Median replicate NRMSE (%)": rep_nrmse,
-            "Cross ÷ replicate NRMSE": cross_nrmse / rep_nrmse
-            if cross_nrmse is not None and rep_nrmse else None,
             "Median replicate SAM (degrees)": rep_sam,
             "Cross ÷ replicate SAM": cross_sam / rep_sam
             if cross_sam is not None and rep_sam else None,
@@ -485,7 +488,32 @@ def _cross_instrument_tables(batch):
             "Aligned maximum": next((float(g.max()) for *_, g in entries if g is not None), None),
             "Reason": error,
         })
+    _add_cross_ratios(pair_rows, summary_rows)
     return pair_rows, summary_rows
+
+
+def _add_cross_ratios(pair_rows, summary_rows):
+    """Cross ÷ replicate NRMSE; samples without replicate pairs use the batch median."""
+    replicate = [row["NRMSE (%)"] for row in pair_rows
+                 if row["Comparison"] != "Cross-instrument" and row["NRMSE (%)"] is not None]
+    batch_median = float(np.median(replicate)) if replicate else None
+    denominators = {}
+    for row in summary_rows:
+        own = row["Median replicate NRMSE (%)"]
+        basis, denominator = ("This sample", own) if own else ("Batch median", batch_median)
+        if not denominator:
+            basis, denominator = "None available", None
+        denominators[row["Sample ID"]] = denominator
+        cross = row["Median cross-instrument NRMSE (%)"]
+        ratio = cross / denominator if cross is not None and denominator else None
+        row.update({RATIO_COLUMN: ratio, BAND_COLUMN: ratio_band(ratio),
+                    "Replicate basis": basis})
+    for row in pair_rows:
+        denominator = denominators.get(row["Sample ID"])
+        if row["Comparison"] == "Cross-instrument" and row["NRMSE (%)"] is not None \
+                and denominator:
+            ratio = row["NRMSE (%)"] / denominator
+            row.update({RATIO_COLUMN: ratio, BAND_COLUMN: ratio_band(ratio)})
 
 
 def _cross_instrument_mean_differences(batch):
@@ -1172,8 +1200,11 @@ def evaluate_batch(batch, criteria, decisions=None):
     return tables
 
 
-def report_bytes(tables):
+def report_bytes(tables, criteria=None):
+    """Excel QC report; with criteria it also explains the metrics in "How to read"."""
     buffer = BytesIO()
+    if criteria is not None:
+        tables = {**tables, "How to read": guide_table(criteria)}
     with pd.ExcelWriter(buffer, engine="openpyxl") as writer:
         for name, frame in tables.items():
             if len(frame) > 1_048_575:
@@ -1187,4 +1218,17 @@ def report_bytes(tables):
                 for cell in row:
                     if cell.data_type == "f":
                         cell.data_type = "s"
+            if BAND_COLUMN in frame:
+                _fill_bands(sheet, frame)
     return buffer.getvalue()
+
+
+def _fill_bands(sheet, frame):
+    from openpyxl.styles import PatternFill
+
+    columns = [frame.columns.get_loc(c) + 1 for c in (RATIO_COLUMN, BAND_COLUMN)]
+    for offset, band in enumerate(frame[BAND_COLUMN], start=2):
+        if band in BAND_EXCEL_FILLS:
+            fill = PatternFill("solid", fgColor=BAND_EXCEL_FILLS[band])
+            for column in columns:
+                sheet.cell(row=offset, column=column).fill = fill

@@ -279,3 +279,74 @@ def test_spectral_qc_page_plots_both_instruments(tmp_path, monkeypatch):
     # The caption follows both plots and reports the shared range.
     assert any("Both plots use the wavenumber range" in c.value and "450–3998" in c.value
                for c in app.caption)
+    # Both panels explain the metrics; the ratio colouring can be switched off.
+    guides = [e for e in app.expander if e.label == "How to read these metrics"]
+    assert len(guides) == 2
+    assert any("rules of thumb" in m.value for m in app.markdown)
+    toggle = app.toggle(key="_rc6_value_qc_cross_colour")
+    assert toggle.value is True
+    toggle.set_value(False).run()
+    assert not app.exception
+
+
+def test_ratio_bands_edges_and_help():
+    from soil_mir.services.metric_guide import column_help, ratio_band
+
+    assert [ratio_band(v) for v in (0., 1.5, 1.5000001, 3., 3.0000001, 50.)] == [
+        "Consistent", "Consistent", "Systematic offset", "Systematic offset",
+        "Large difference", "Large difference"]
+    assert ratio_band(None) is None and ratio_band(float("nan")) is None
+    assert "clay" in column_help("RMSE 3600–3998 cm⁻¹ (AU)")
+    assert "CO₂" in column_help("RMSE 2300–2400 cm⁻¹ (AU)")
+    assert column_help("File A") is None
+
+
+def test_cross_ratio_uses_sample_replicates_or_batch_median(tmp_path, monkeypatch):
+    raw = _mixed()
+    # NSDA-2 gets one PerkinElmer scan, so it has no PerkinElmer replicate pair;
+    # dropping two Bruker scans leaves it no replicate pair at all.
+    raw["NSDA-2_1.sp"] = (_signal(PE_AXIS, 1.05, .004), PE_AXIS)
+    for name in ("NSDA-2_2_B2.0", "NSDA-2_3_B3.0"):
+        del raw[name]
+    batch = _batch(tmp_path, monkeypatch, raw, expected=None)
+    tables = spectral_qc.evaluate_batch(batch, Criteria())
+    summary = tables["Cross-instrument summary"].set_index("Sample ID")
+    pairs = tables["Cross-instrument QC"]
+    own = summary.loc["NSDA-1"]
+    assert own["Replicate basis"] == "This sample"
+    assert own["Cross ÷ replicate NRMSE"] == pytest.approx(
+        own["Median cross-instrument NRMSE (%)"] / own["Median replicate NRMSE (%)"])
+    fallback = summary.loc["NSDA-2"]
+    assert fallback["Replicate basis"] == "Batch median"
+    replicate = pairs.loc[pairs["Comparison"] != "Cross-instrument", "NRMSE (%)"]
+    assert fallback["Cross ÷ replicate NRMSE"] == pytest.approx(
+        fallback["Median cross-instrument NRMSE (%)"] / replicate.median())
+    cross = pairs.loc[pairs["Sample ID"] == "NSDA-1"]
+    rows = cross["Comparison"] == "Cross-instrument"
+    np.testing.assert_allclose(cross.loc[rows, "Cross ÷ replicate NRMSE"],
+                               cross.loc[rows, "NRMSE (%)"] / own["Median replicate NRMSE (%)"])
+    assert cross.loc[~rows, "Cross ÷ replicate NRMSE"].isna().all()
+    assert set(pairs["Ratio band"].dropna()) <= {
+        "Consistent", "Systematic offset", "Large difference"}
+
+
+def test_report_explains_metrics_and_colours_bands(tmp_path, monkeypatch):
+    from io import BytesIO
+
+    from openpyxl import load_workbook
+
+    batch = _batch(tmp_path, monkeypatch, _mixed(), expected=None)
+    criteria = Criteria(nrmse_pass=3., nrmse_fail=6.)
+    tables = spectral_qc.evaluate_batch(batch, criteria)
+    data = spectral_qc.report_bytes(tables, criteria)
+    guide = pd.read_excel(BytesIO(data), sheet_name="How to read").fillna("")
+    text = " ".join(guide.astype(str).to_numpy().ravel())
+    assert "Pass at or below 3%" in text and "Fail above 6%" in text
+    assert "not a published standard" in text and "Systematic offset" in text
+    sheet = load_workbook(BytesIO(data))["Cross-instrument summary"]
+    header = [c.value for c in sheet[1]]
+    band = sheet.cell(row=2, column=header.index("Ratio band") + 1)
+    assert band.fill.fgColor.rgb.endswith(
+        {"Consistent": "C6EFCE", "Systematic offset": "FFEB9C",
+         "Large difference": "FFC7CE"}[band.value])
+    assert "How to read" not in pd.ExcelFile(BytesIO(spectral_qc.report_bytes(tables))).sheet_names

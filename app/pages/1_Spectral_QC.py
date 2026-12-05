@@ -31,6 +31,9 @@ from soil_mir.services.spectral_qc import (
     report_bytes,
 )
 
+from soil_mir.services.metric_guide import (
+    BAND_COLORS, BAND_COLUMN, RATIO_COLUMN, column_help, guide_markdown,
+)
 from soil_mir.services.qc_manifest import (
     DECISION_ORDER, apply_review_edits, build_manifest, review_matches_criteria, saved_score_method,
     decision_export_rows, export_decision_spectra, read_mapping, review_matches_inputs,
@@ -135,6 +138,25 @@ def review_editor(frame, key, file_table):
         )
         if st.form_submit_button("Save table decisions"):
             save_review_edits(edited.to_dict("records"), file_table)
+
+
+def metric_guide(cross=False):
+    with st.expander("How to read these metrics"):
+        st.markdown(guide_markdown(criteria, cross=cross))
+
+
+def metric_table(frame, colour=False):
+    """Metric tables with header help; optional ratio-band colouring."""
+    config = {column: st.column_config.Column(help=text) for column in frame.columns
+              if (text := column_help(column))}
+    shown = frame
+    if colour and BAND_COLUMN in frame:
+        def paint(row):
+            fill = BAND_COLORS.get(row[BAND_COLUMN])
+            return [f"background-color: {fill}" if fill and name in (RATIO_COLUMN, BAND_COLUMN)
+                    else "" for name in row.index]
+        shown = frame.style.apply(paint, axis=1)
+    st.dataframe(shown, hide_index=True, column_config=config)
 
 
 INSTRUMENT_COLORS = {"Bruker": "tab:blue", "PerkinElmer": "tab:orange"}
@@ -753,6 +775,7 @@ elif section == "Diagnostics":
     st.caption(f"USDA uses {criteria.reference_mode} as reference and accepts scores ≥ "
                f"{criteria.similarity:g}%. Pearson requires every pair to score > "
                f"{criteria.similarity:g}%. This comparison uses similarity alone.")
+    metric_guide()
     sensitivity = tables["Threshold Sensitivity"]
     current = sensitivity.loc[sensitivity["Threshold (%)"] == criteria.similarity].iloc[0]
     n = int(current["Comparable samples"])
@@ -822,9 +845,12 @@ elif section == "Diagnostics":
                 "cross-instrument difference by the replicate difference on the same range. "
                 "These values are for comparison only and do not affect pass/fail results."
             )
-            st.dataframe(cross_summary, hide_index=True)
+            metric_guide(cross=True)
+            colour = remember_widget(st, "toggle", "Colour ratio bands", key="qc_cross_colour",
+                                     value=True)
+            metric_table(cross_summary, colour)
             with st.expander("Cross-instrument and replicate pairs"):
-                st.dataframe(tables["Cross-instrument QC"], hide_index=True)
+                metric_table(tables["Cross-instrument QC"], colour)
             show_cross_instrument_plots(data)
         st.subheader("Sample inspector")
         sample = remember_widget(st, "selectbox", "Sample ID", key="qc_sample",
@@ -848,7 +874,7 @@ elif section == "Diagnostics":
                     columns={"Reference comparison": "Pair includes replicate 1",
                              "Similarity (%)": "All-pairwise Pearson (%)"}
                 )
-                st.dataframe(shown_pairs, hide_index=True)
+                metric_table(shown_pairs)
         regional_frame = tables["Regional QC"]
         if not regional_frame.empty:
             with st.expander("Regional QC"):
@@ -1160,7 +1186,7 @@ elif section == "Export":
             folder.mkdir(parents=True, exist_ok=True)
             path = folder / f"Spectral_QC_Report_{timestamp}.xlsx"
             with path.open("xb") as stream:
-                stream.write(report_bytes(tables))
+                stream.write(report_bytes(tables, criteria))
             st.success(f"Saved {path}")
             st.session_state.qc_saved_folder = str(folder)
         except (OSError, ValueError) as exc:
@@ -1221,7 +1247,7 @@ elif section == "Export":
             folder.mkdir(parents=True, exist_ok=False)
             payload = build_manifest(data, criteria, tables, st.session_state.qc_reviews)
             save_manifest(folder / "QC_Manifest.json", payload)
-            (folder / "Spectral_QC_Report.xlsx").write_bytes(report_bytes(tables))
+            (folder / "Spectral_QC_Report.xlsx").write_bytes(report_bytes(tables, criteria))
             st.session_state.qc_saved_folder = str(folder)
             st.success(f"Review saved in {folder}")
         except Exception as exc:
@@ -1325,7 +1351,7 @@ elif section == "Calibration":
             folder = Path(output).expanduser() / f"QC_Frozen_{timestamp}"
             folder.mkdir(parents=True, exist_ok=False)
             path = save_manifest(folder / "QC_Manifest.json", payload)
-            (folder / "Spectral_QC_Report.xlsx").write_bytes(report_bytes(tables))
+            (folder / "Spectral_QC_Report.xlsx").write_bytes(report_bytes(tables, criteria))
             selection = payload["selection"]
             pd.DataFrame([
                 {"File Name": name, "Sample": payload["groups"][name]["sample"]}
