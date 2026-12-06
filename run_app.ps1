@@ -4,7 +4,7 @@ $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
 Set-Location $Root
 
 Write-Host ""
-Write-Host "Soil MIR PLSR launcher"
+Write-Host "Soil MIR Studio launcher"
 Write-Host "Platform: Windows"
 Write-Host ""
 

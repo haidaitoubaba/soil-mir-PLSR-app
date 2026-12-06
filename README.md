@@ -1,7 +1,7 @@
-# Soil MIR PLSR App
+# Soil MIR Studio
 
-Local-first Streamlit application for soil MIR PLSR calibration, nested validation, model export,
-run history, and prediction.
+A local-first Streamlit app for soil MIR data import, spectral QC, PLSR calibration and validation,
+model export, and prediction.
 
 ## Spectra sources and replicate QC
 

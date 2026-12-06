@@ -4,7 +4,7 @@ set "ROOT=%~dp0"
 cd /d "%ROOT%"
 
 echo.
-echo Soil MIR PLSR launcher
+echo Soil MIR Studio launcher
 echo Platform: Windows
 echo.
 

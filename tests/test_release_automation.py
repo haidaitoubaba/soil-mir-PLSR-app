@@ -19,8 +19,8 @@ RC = VERSION + "-rc1"
 
 
 def test_release_files_require_both_and_checksum(tmp_path):
-    mac = f"soil-mir-app-{VERSION}-mac.tar.gz"
-    win = f"soil-mir-app-{VERSION}-windows.zip"
+    mac = f"soil-mir-studio-{VERSION}-mac.tar.gz"
+    win = f"soil-mir-studio-{VERSION}-windows.zip"
     (tmp_path / mac).write_bytes(b"mac")
     with pytest.raises(release.ReleaseError, match="Missing package"):
         release.release_files(VERSION, tmp_path)
@@ -123,6 +123,7 @@ def test_draft_upload_verify_then_publish():
     uploads.request.return_value = asset
     result = release.publish_github(gh, uploads, VERSION, SHA, {"file": data}, "notes")
     assert result["draft"] is False
+    assert gh.request.call_args_list[1].args[2]["name"] == f"Soil MIR Studio {VERSION}"
     assert gh.request.call_args_list[1].args[2]["draft"] is True
     assert gh.request.call_args_list[-1].args[2]["draft"] is False
     uploads.request.assert_called_once_with("POST", "/releases/2/assets?name=file", binary=data)

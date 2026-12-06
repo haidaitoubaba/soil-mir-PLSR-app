@@ -1,4 +1,6 @@
-# Soil MIR PLSR v0.7.1
+# Soil MIR Studio v0.7.1
+
+The app is now called Soil MIR Studio, and download packages are named `soil-mir-studio-...`. Saved folders, settings, and models keep working without changes.
 
 ## Icon-only menu
 

@@ -87,13 +87,13 @@ def release_identity(version: str, label: str) -> tuple[str, str, bool]:
     is_final_release = clean_label in {version, f"v{version}"}
     version_tag = f"v{version}"
     if is_final_release:
-        bundle_root = f"soil-mir-app-{version_tag}"
+        bundle_root = f"soil-mir-studio-{version_tag}"
     elif clean_label.startswith(f"{version_tag}-"):
-        bundle_root = f"soil-mir-app-{clean_label}"
+        bundle_root = f"soil-mir-studio-{clean_label}"
     elif clean_label.startswith(f"{version}-"):
-        bundle_root = f"soil-mir-app-v{clean_label}"
+        bundle_root = f"soil-mir-studio-v{clean_label}"
     else:
-        bundle_root = f"soil-mir-app-{version_tag}-{clean_label}"
+        bundle_root = f"soil-mir-studio-{version_tag}-{clean_label}"
     return clean_label, bundle_root, is_final_release
 
 

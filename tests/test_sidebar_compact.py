@@ -11,7 +11,7 @@ HOME = ROOT / "app" / "Home.py"
 TOGGLE = "sidebar_compact_toggle"
 # The expanded sidebar as it was before the compact mode, after the toggle button.
 EXPANDED = [
-    ("markdown", "### :material/eco: Soil MIR PLSR"), ("caption", "Workspace"),
+    ("markdown", "### :material/eco: Soil MIR Studio"), ("caption", "Workspace"),
     ("page_link", "Home"), ("page_link", "Spectral QC"), ("divider", "---"),
     ("caption", "Calibration"), ("page_link", "Cleanup"), ("page_link", "Modeling Data"),
     ("page_link", "Configuration"), ("page_link", "Run"), ("page_link", "Results"),
@@ -62,7 +62,7 @@ def test_compact_mode_shows_icons_only_and_keeps_every_page():
                for link in links)
     assert [kind for kind, _ in items].count("divider") == 3
     assert not any(kind == "caption" for kind, _ in items)
-    assert not any("Soil MIR PLSR" in str(value) for _, value in items)
+    assert not any("Soil MIR Studio" in str(value) for _, value in items)
     styles = [node.value for node in _nodes(app) if node.type == "markdown"]
     assert styles == [compact_css()]
 

@@ -11,7 +11,7 @@ pause_before_close() {
   fi
 }
 
-printf "\nSoil MIR PLSR launcher\n"
+printf "\nSoil MIR Studio launcher\n"
 printf "Platform: macOS\n\n"
 
 PYTHON_BIN="${PYTHON_BIN:-python3}"
