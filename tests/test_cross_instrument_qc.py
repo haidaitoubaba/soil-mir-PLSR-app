@@ -2,6 +2,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from soil_mir.preprocessing import PREPROCESSING_NAMES
 from soil_mir.qc import Criteria, Scan
 from soil_mir.services import spectral_qc
 from soil_mir.services.calibration import source_format
@@ -248,6 +249,32 @@ def test_cross_instrument_display_shares_one_grid_and_difference(tmp_path, monke
     assert not ((table["Lower"] == 3600) & (table["Upper"] == 4000)).any()
 
 
+def test_cross_instrument_display_preprocessing_preserves_grid_and_qc(tmp_path, monkeypatch):
+    batch = _batch(tmp_path, monkeypatch, _mixed(), expected=None)
+    raw_axis, _, raw_instruments = spectral_qc.cross_instrument_spectra(batch, "NSDA-1")
+    assert raw_axis.min() == pytest.approx(PE_AXIS.min())
+    criteria = Criteria()
+    before = spectral_qc.evaluate_batch(batch, criteria)
+
+    for method in PREPROCESSING_NAMES:
+        axis, spectra, instruments = spectral_qc.cross_instrument_spectra(
+            batch, "NSDA-1", method, 11, 2
+        )
+        np.testing.assert_array_equal(axis, raw_axis, err_msg=method)
+        assert instruments == raw_instruments, method
+        assert spectra.keys() == raw_instruments.keys(), method
+        for values in spectra.values():
+            assert values.shape == raw_axis.shape and np.isfinite(values).all(), method
+        difference = spectral_qc.instrument_mean_difference(spectra, instruments)
+        assert difference.shape == raw_axis.shape and np.isfinite(difference).all(), method
+
+        after = spectral_qc.evaluate_batch(batch, criteria)
+        assert before.keys() == after.keys(), method
+        for name, frame in before.items():
+            if name != "Settings":
+                pd.testing.assert_frame_equal(frame, after[name], obj=f"{name} after {method}")
+
+
 def test_spectral_qc_page_plots_both_instruments(tmp_path, monkeypatch):
     from pathlib import Path
 
@@ -264,6 +291,8 @@ def test_spectral_qc_page_plots_both_instruments(tmp_path, monkeypatch):
             (tmp_path / name).write_bytes(b"opus")
     monkeypatch.setattr(cache, "read_opus_spectrum",
                         lambda path, **_: raw[Path(path).name])
+    monkeypatch.setattr(cache, "cache_path_for_directory",
+                        lambda *args, **kwargs: tmp_path / "qc_cache" / "spectra.joblib")
     page = Path(__file__).resolve().parents[1] / "app/pages/1_Spectral_QC.py"
     app = AppTest.from_file(page, default_timeout=60).run()
     app.text_input(key="_rc6_value_qc_dir").set_value(str(tmp_path)).run()
@@ -273,9 +302,12 @@ def test_spectral_qc_page_plots_both_instruments(tmp_path, monkeypatch):
     next(w for w in app.button if w.label == "Open Diagnostics").click().run()
     assert not app.exception
     assert app.selectbox(key="_rc6_value_qc_cross_sample").options == ["NSDA-1"]
-    app.radio(key="_rc6_value_qc_cross_method").set_value("1st Derivative").run()
-    assert not app.exception
-    assert not [w for w in app.warning if "Cannot plot" in w.value]
+    methods = ["Raw Spectra"] + [m for m in PREPROCESSING_NAMES if m != "Raw Spectra"]
+    assert app.selectbox(key="_rc6_value_qc_cross_method").options == methods
+    for method in methods:
+        app.selectbox(key="_rc6_value_qc_cross_method").set_value(method).run()
+        assert not app.exception, method
+        assert not [w.value for w in app.warning if "Cannot plot" in w.value], method
     # The caption follows both plots and reports the shared range.
     assert any("Both plots use the wavenumber range" in c.value and "450–3998" in c.value
                for c in app.caption)

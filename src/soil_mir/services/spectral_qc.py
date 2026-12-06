@@ -280,12 +280,11 @@ def _cross_instrument(groups, raw, invalid, lower, upper, exclude_co2, regions):
     return result
 
 
-CROSS_DISPLAY_METHODS = ("Raw Spectra", "SNV", "1st Derivative")
-
-
 def cross_instrument_spectra(batch, sample, method="Raw Spectra", window=11, polyorder=2):
     """Both instruments' scans of one sample on their shared grid, for display only.
 
+    Accepts every display preprocessing option. MSC uses the mean of the displayed
+    scans from both instruments.
     Returns a descending axis, spectra by file (Bruker first) and each file's instrument.
     """
     _, error, (grid, aligned) = batch.cross_instrument[sample]

@@ -26,9 +26,8 @@ from soil_mir.qc import COMPARISON_METHODS, DECISION_STRATEGIES, Criteria, REGIO
 from soil_mir.preprocessing import NO_SG_METHODS, PREPROCESSING_NAMES
 from soil_mir.services.local_paths import choose_local_path, open_local_folder
 from soil_mir.services.spectral_qc import (
-    CROSS_DISPLAY_METHODS, cross_instrument_spectra, evaluate_batch, file_inventory,
-    instrument_mean_difference, prepare_batch, preview_spectra, recommended_reviews,
-    report_bytes,
+    cross_instrument_spectra, evaluate_batch, file_inventory, instrument_mean_difference,
+    prepare_batch, preview_spectra, recommended_reviews, report_bytes,
 )
 
 from soil_mir.services.metric_guide import (
@@ -44,6 +43,7 @@ from soil_mir.services.qc_manifest import (
 SCORE_COLUMNS = (
     "USDA score (%)", "USDA min score (%)", "USDA-style min similarity (%)",
 )
+DISPLAY_METHODS = ["Raw Spectra"] + [m for m in PREPROCESSING_NAMES if m != "Raw Spectra"]
 
 
 def score_format(frame):
@@ -163,29 +163,43 @@ INSTRUMENT_COLORS = {"Bruker": "tab:blue", "PerkinElmer": "tab:orange"}
 LINE_STYLES = ("-", "--", ":", "-.")
 
 
+def display_controls(container, prefix: str, disabled: bool = False) -> tuple[str, int, int]:
+    method = remember_widget(
+        container, "selectbox", "Display preprocessing", key=f"{prefix}_method",
+        options=DISPLAY_METHODS, disabled=disabled,
+    )
+    window, poly = 11, 2
+    if method not in NO_SG_METHODS:
+        window_column, poly_column = st.columns(2)
+        window = remember_widget(window_column, "number_input", "SG window (points)",
+                                 key=f"{prefix}_window", min_value=3, value=11, step=2)
+        poly = remember_widget(poly_column, "number_input", "SG polynomial order",
+                               key=f"{prefix}_poly", min_value=1, value=2)
+    return method, window, poly
+
+
+def display_unit(method: str) -> str:
+    if "SNV" in method:
+        return "Normalized signal"
+    if "Deriv" in method:
+        return "Second derivative (per point²)" if "2nd" in method else "Derivative (per point)"
+    return "Absorbance (AU)"
+
+
 def show_cross_instrument_plots(data):
     """Overlay both instruments' scans of one sample and their mean difference."""
     samples = sorted(data.cross_instrument)
     a, b = st.columns(2)
     sample = remember_widget(a, "selectbox", "Sample scanned on both instruments",
                              key="qc_cross_sample", options=samples)
-    method = remember_widget(b, "radio", "Display", key="qc_cross_method",
-                             options=list(CROSS_DISPLAY_METHODS), horizontal=True)
-    window, poly = 11, 2
-    if method == "1st Derivative":
-        a, b = st.columns(2)
-        window = remember_widget(a, "number_input", "SG window (points)",
-                                 key="qc_cross_window", min_value=3, value=11, step=2)
-        poly = remember_widget(b, "number_input", "SG polynomial order",
-                               key="qc_cross_poly", min_value=1, value=2)
+    method, window, poly = display_controls(b, "qc_cross")
     try:
         axis, spectra, instruments = cross_instrument_spectra(data, sample, method, window, poly)
         difference = instrument_mean_difference(spectra, instruments)
     except ValueError as exc:
         st.warning(f"Cannot plot {sample}: {exc}")
         return
-    unit = {"SNV": "Normalized signal", "1st Derivative": "Derivative (per point)"}.get(
-        method, "Absorbance (AU)")
+    unit = display_unit(method)
     fig, ax = plt.subplots()
     counts = {}
     for name, values in spectra.items():
@@ -213,7 +227,9 @@ def show_cross_instrument_plots(data):
     st.caption(
         f"Both plots use the wavenumber range the two instruments share "
         f"({axis.min():.0f}–{axis.max():.0f} cm⁻¹). The QC report lists the mean "
-        "difference by region for every sample in the sheet Cross-instrument mean diff."
+        "difference by region for every sample in the sheet Cross-instrument mean diff. "
+        "Preprocessing changes the display only. The tables use raw absorbance. "
+        "MSC uses the mean of all scans shown."
     )
 
 
@@ -888,31 +904,16 @@ elif section == "Diagnostics":
             "QC classification uses raw absorbance. Display derivatives are per spectral point. "
             "The MSC preview uses the mean of all aligned replicates of the selected sample."
         )
-        method = remember_widget(
-            st, "selectbox", "Display preprocessing", key="qc_preview_method",
-            options=["Raw Spectra"] + [m for m in PREPROCESSING_NAMES if m != "Raw Spectra"],
-            disabled=sample not in data.aligned,
+        method, window, poly = display_controls(
+            st, "qc_preview", disabled=sample not in data.aligned
         )
-        window, poly = 11, 2
-        if method not in NO_SG_METHODS:
-            a, b = st.columns(2)
-            window = remember_widget(a, "number_input", "SG window (points)",
-                                     key="qc_preview_window", min_value=3, value=11, step=2)
-            poly = remember_widget(b, "number_input", "SG polynomial order",
-                                   key="qc_preview_poly", min_value=1, value=2)
         plot_axis, processed = None, {}
         if sample in data.aligned:
             try:
                 plot_axis, processed = preview_spectra(data, sample, method, window, poly)
             except ValueError as exc:
                 st.warning(f"Cannot preview {method}: {exc}")
-        if "SNV" in method:
-            unit = "Normalized signal"
-        elif "Deriv" in method:
-            unit = ("Derivative (per point)" if "2nd" not in method
-                    else "Second derivative (per point²)")
-        else:
-            unit = "Absorbance (AU)"
+        unit = display_unit(method)
         fig, ax = plt.subplots()
         for i, name in enumerate(filenames):
             if name not in visible:

@@ -23,13 +23,13 @@ Spectral QC shows a warning, without changing any QC result, when:
 - Diagnostics has a **How to read these metrics** panel that explains each value (Pearson r, RMSE, NRMSE, SAM, mean difference, regional RMSE and the cross ÷ replicate ratio), shows the replicate thresholds in use, and says what each wavenumber region mainly reflects. Hover over a column name for a one-line explanation. The QC report has the same text in the sheet **How to read**.
 - The cross ÷ replicate NRMSE ratio is grouped into three bands: **Consistent** (up to 1.5, green), **Systematic offset** (above 1.5 up to 3, yellow) and **Large difference** (above 3, red). The colours can be switched off, and the report colours the same cells. These bands are rules of thumb used by this app, not a published standard, and they never change pass/fail results. A sample with no replicate pair is compared with the median of all replicate pairs in the batch.
 - Regional RMSE at the spectrum edges uses the part of each region both instruments cover, and the column name shows the range used (for the current files, 3600–3998 and 450–600 cm⁻¹). A region with fewer than 10 shared points stays empty, and the Reason column says why.
-- Diagnostics plots every scan of a chosen sample from both instruments in one chart (blue for Bruker, orange for PerkinElmer), as raw spectra, SNV or first derivative, with a second chart of the Bruker mean minus the PerkinElmer mean. The QC report adds a **Cross-instrument mean diff** sheet with the mean, RMS and largest difference for the full range and each region, for every sample.
+- Diagnostics plots every scan of a chosen sample from both instruments in one chart (blue for Bruker, orange for PerkinElmer), with a second chart of the Bruker mean minus the PerkinElmer mean. Both charts offer the same **Display preprocessing** options as the other spectra plots. The QC report adds a **Cross-instrument mean diff** sheet with the mean, RMS and largest difference for the full range and each region, for every sample.
 - The comparison uses the wavenumber range both instruments cover (for the current Bruker files, up to 3998 cm⁻¹). It gives numbers only. It never changes pass/fail results or which scans a decision strategy keeps.
 - Folders with only one instrument give the same QC results as v0.6.0.
 
 ## Verification
 
-The full automated suite passed 468 tests; one optional test that needs the local spectra was skipped there and passed when run with them. Locally, all 247 `.sp` files with a matching PerkinElmer CSV export gave the same wavenumbers and the same absorbance to the four decimals of the CSV. Spectral QC of the 147 Bruker OPUS scans gave identical tables before and after this change.
+The full automated suite passed 469 tests. One optional test that needs the local spectra was skipped there and passed when run with them. Locally, all 247 `.sp` files with a matching PerkinElmer CSV export gave the same wavenumbers and the same absorbance to the four decimals of the CSV. Spectral QC of the 147 Bruker OPUS scans gave identical tables before and after this change.
 
 ## Downloads
 
