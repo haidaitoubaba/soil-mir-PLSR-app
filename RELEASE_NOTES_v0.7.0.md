@@ -19,6 +19,7 @@ Spectral QC shows a warning, without changing any QC result, when:
 ## Comparing Bruker and PerkinElmer scans of the same samples
 
 - When one QC folder holds Bruker OPUS (`.0`) and PerkinElmer (`.sp`) scans, replicates are still checked within each instrument. Samples appear as, for example, `NSDA-1030 [Bruker]` and `NSDA-1030 [PerkinElmer]`.
+- For a folder with both instruments, **Calibration** asks which instrument to use and freezes only that instrument's reviewed scans for calibration.
 - Samples scanned on both instruments get a **Cross-instrument comparison** under Diagnostics and in the QC report. For every Bruker × PerkinElmer pair it lists Pearson r, NRMSE, SAM and regional RMSE. Each sample also shows the replicate differences of both instruments and how many times larger the cross-instrument difference is.
 - Diagnostics has a **How to read these metrics** panel that explains each value (Pearson r, RMSE, NRMSE, SAM, mean difference, regional RMSE and the cross ÷ replicate ratio), shows the replicate thresholds in use, and says what each wavenumber region mainly reflects. Hover over a column name for a one-line explanation. The QC report has the same text in the sheet **How to read**.
 - The cross ÷ replicate NRMSE ratio is grouped into three bands: **Consistent** (up to 1.5, green), **Systematic offset** (above 1.5 up to 3, yellow) and **Large difference** (above 3, red). The colours can be switched off, and the report colours the same cells. These bands are rules of thumb used by this app, not a published standard, and they never change pass/fail results. A sample with no replicate pair is compared with the median of all replicate pairs in the batch.
@@ -29,7 +30,7 @@ Spectral QC shows a warning, without changing any QC result, when:
 
 ## Verification
 
-The full automated suite passed 469 tests. One optional test that needs the local spectra was skipped there and passed when run with them. Locally, all 247 `.sp` files with a matching PerkinElmer CSV export gave the same wavenumbers and the same absorbance to the four decimals of the CSV. Spectral QC of the 147 Bruker OPUS scans gave identical tables before and after this change.
+The full automated suite passed 480 tests. One optional test that needs the local spectra was skipped there and passed when run with them. Locally, all 247 `.sp` files with a matching PerkinElmer CSV export gave the same wavenumbers and the same absorbance to the four decimals of the CSV. Spectral QC of the 147 Bruker OPUS scans gave identical tables before and after this change.
 
 ## Downloads
 

@@ -34,9 +34,9 @@ from soil_mir.services.metric_guide import (
     BAND_COLORS, BAND_COLUMN, RATIO_COLUMN, column_help, guide_markdown,
 )
 from soil_mir.services.qc_manifest import (
-    DECISION_ORDER, apply_review_edits, build_manifest, review_matches_criteria, saved_score_method,
+    DECISION_ORDER, apply_review_edits, batch_instruments, build_manifest,
     decision_export_rows, export_decision_spectra, read_mapping, review_matches_inputs,
-    resolve_expected, resolve_groups,
+    resolve_expected, resolve_groups, review_matches_criteria, saved_score_method,
     review_history_push, review_history_undo, review_selection, save_manifest, validate_manifest,
 )
 
@@ -591,6 +591,7 @@ if section == "Setup":
             st.session_state.qc_review_history = []
             st.session_state.qc_review_revision = st.session_state.get("qc_review_revision", 0) + 1
             st.session_state.pop("qc_frozen", None)
+            reset_remembered("qc_calibration_instrument", None)
             st.session_state.qc_review_criteria = criteria
             progress.progress(1., text="QC complete")
             request_section("qc", "Overview")
@@ -1314,24 +1315,41 @@ elif section == "Calibration":
     st.caption(f"This selection uses {active_method} with threshold {operator} "
                f"{criteria.similarity:g}%. The manifest records the rule and review decisions.")
     st.divider()
+    instruments = batch_instruments(data)
+    instrument = None
+    if instruments:
+        instrument = remember_widget(
+            st, "radio", "Instrument for calibration", key="qc_calibration_instrument",
+            options=instruments, index=None, horizontal=True,
+        )
+        st.caption("This folder holds scans from more than one instrument. Calibration uses one "
+                   "instrument; the other instrument's scans are not included.")
+        if instrument is None:
+            st.info("Choose the instrument for calibration.")
     min_retained = remember_widget(st, "number_input", "Minimum retained scans per sample",
                                    key="qc_min_retained", min_value=2, value=2)
     allow_single = remember_widget(
         st, "checkbox", "Allow explicitly reviewed single-scan exceptions", key="qc_allow_single"
     )
     frozen_options = (min_retained, allow_single)
+    if instruments:
+        frozen_options += (instrument,)
     if (st.session_state.get("qc_frozen") and
             st.session_state.get("rc6_qc_frozen_options") != frozen_options):
         st.session_state.pop("qc_frozen", None)
-        st.info("Calibration retention settings changed; freeze the selection again.")
+        settings = "Calibration settings" if instruments else "Calibration retention settings"
+        st.info(f"{settings} changed; freeze the selection again.")
     try:
         _, selection_preview = review_selection(
             data, tables, st.session_state.qc_reviews, min_retained=min_retained,
+            instrument=instrument,
         )
+        omitted = len(selection_preview.get("not_included", []))
+        omitted_count = f"; not included (other instrument): {omitted}" if omitted else ""
         st.write(
             f"Retained: {len(selection_preview['retained'])}; "
             f"excluded: {len(selection_preview['excluded'])}; "
-            f"pending: {len(selection_preview['pending'])}"
+            f"pending: {len(selection_preview['pending'])}{omitted_count}"
         )
         with st.expander("Retained scans by sample"):
             st.dataframe(pd.DataFrame(list(selection_preview["retained_counts"].items()),
@@ -1341,13 +1359,14 @@ elif section == "Calibration":
     confirmed = st.checkbox(
         "Confirm suggested Keep for passing groups and all recorded manual decisions",
         key=f"qc_freeze_confirm_{st.session_state.get('qc_review_revision', 0)}"
-            f"_{min_retained}_{allow_single}",
+            f"_{min_retained}_{allow_single}" + (f"_{instrument}" if instruments else ""),
     )
-    if st.button("Freeze reviewed spectra for calibration", disabled=not confirmed):
+    if st.button("Freeze reviewed spectra for calibration",
+                 disabled=not confirmed or (bool(instruments) and instrument is None)):
         try:
             payload = build_manifest(
                 data, criteria, tables, st.session_state.qc_reviews, freeze=True,
-                min_retained=min_retained, allow_single=allow_single,
+                min_retained=min_retained, allow_single=allow_single, instrument=instrument,
             )
             folder = Path(output).expanduser() / f"QC_Frozen_{timestamp}"
             folder.mkdir(parents=True, exist_ok=False)

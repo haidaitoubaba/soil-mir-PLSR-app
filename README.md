@@ -67,6 +67,8 @@ and Large difference (> 3) bands, coloured in the tables; these bands are app ru
 tooltips and the report sheet How to read explain every value and the thresholds in use.
 These values are for comparison only; they never change pass/fail results or the scans a decision
 strategy keeps. Folders with one instrument show the same results as before.
+For a folder with both instruments, **Calibration** asks which instrument to use and freezes
+only that instrument's reviewed scans for calibration.
 Review exports
 copy single-scan files and write selected long-table scans to individual CSV files with a source
 key and checksums in the export index. The decision folder includes an identity mapping for

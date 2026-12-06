@@ -90,6 +90,8 @@ def remember_widget(container, kind, label, *, key, on_change=None, **kwargs):
         if options is not None:
             if kind == "multiselect":
                 value = [item for item in value if item in options]
+            elif kwargs.get("index", 0) is None:
+                value = value if value in options else None
             else:
                 value = valid_choice(value, options)
         if widget not in state or state[widget] != value:

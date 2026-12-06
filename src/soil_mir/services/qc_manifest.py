@@ -99,6 +99,13 @@ def scan_instrument(name):
     return BRUKER if suffix[1:].isdigit() else CSV_SOURCE
 
 
+def batch_instruments(batch) -> list[str]:
+    """Return the instrument choices for a batch with split QC groups."""
+    kinds = {scan_instrument(scan.filename)
+             for scans in batch.groups.values() for scan in scans}
+    return sorted(kinds) if PERKINELMER in kinds and len(kinds) > 1 else []
+
+
 def split_instruments(groups):
     """Keep replicate QC within one instrument when PerkinElmer scans join other formats.
 
@@ -373,6 +380,7 @@ def export_decision_spectra(batch, tables, decisions, choices, destination, crit
     target.mkdir(exist_ok=False)
     try:
         identities = {scan.filename: scan for scans in batch.groups.values() for scan in scans}
+        group_of = {scan.filename: key for key, scans in batch.groups.items() for scan in scans}
         mapping_rows = defaultdict(list)
         matrix_folders = set()
         matrix_weights = read_scan_weights(source, [row["File Name"] for row in rows
@@ -407,10 +415,11 @@ def export_decision_spectra(batch, tables, decisions, choices, destination, crit
             row["Relative path"] = copied.relative_to(target).as_posix()
             if name in identities:
                 scan = identities[name]
+                row["Sample"] = scan.sample
                 mapping_rows[folder].append({
                     "File Name": copied.name, "Sample": scan.sample,
                     "Replicate": scan.replicate if scan.replicate > 0 else "",
-                    "Well": scan.well, "Expected replicates": batch.expected_for(scan.sample),
+                    "Well": scan.well, "Expected replicates": batch.expected_for(group_of[name]),
                     "Source scan key": name,
                 })
         for folder in matrix_folders:
@@ -439,7 +448,11 @@ def export_decision_spectra(batch, tables, decisions, choices, destination, crit
 
 
 def review_selection(batch, tables, decisions, *, freeze=False,
-                     min_retained=2, allow_single=False):
+                     min_retained=2, allow_single=False, instrument=None):
+    instruments = batch_instruments(batch)
+    if ((instrument is not None and instrument not in instruments)
+            or (freeze and instruments and instrument is None)):
+        raise ValueError("Choose the instrument to use for calibration.")
     names = {row[0] for row in batch.inventory}
     if set(decisions) - names:
         raise ValueError("Review contains files outside the batch.")
@@ -453,30 +466,37 @@ def review_selection(batch, tables, decisions, *, freeze=False,
                              "replicate": scan.replicate if scan.replicate > 0 else None,
                              "well": scan.well}
               for scans in batch.groups.values() for scan in scans}
+    group_of = {scan.filename: key for key, scans in batch.groups.items() for scan in scans}
     statuses = dict(zip(tables["Sample QC"].get("Sample ID", []),
                         tables["Sample QC"].get("Sample QC", [])))
     file_status = dict(zip(tables["File QC"]["File Name"], tables["File QC"]["File Diagnosis"]))
-    retained, excluded, pending = [], [], []
+    retained, excluded, pending, not_included = [], [], [], []
     for name in sorted(names):
+        if instrument is not None and scan_instrument(name) != instrument:
+            not_included.append(name)
+            continue
         decision = decisions.get(name, {})
         choice = decision.get("decision", "Pending review")
-        sample = groups.get(name, {}).get("sample")
+        key = group_of.get(name)
         if choice in {"Exclude", "Rescan required"}:
             excluded.append(name)
         elif choice == "Keep":
-            if sample is None or file_status[name] == "Invalid":
+            if key is None or file_status[name] == "Invalid":
                 raise ValueError(f"Unmatched or unreadable file cannot be approved: {name}")
             retained.append(name)
-        elif name not in decisions and statuses.get(sample) == "Pass":
+        elif name not in decisions and statuses.get(key) == "Pass":
             retained.append(name)  # only frozen by explicit batch confirmation
         else:
             pending.append(name)
-    counts = {sample: 0 for sample in batch.groups}
+    counts = {
+        key: 0 for key, scans in batch.groups.items()
+        if instrument is None or any(scan_instrument(scan.filename) == instrument for scan in scans)
+    }
     for name in retained:
-        counts[groups[name]["sample"]] += 1
+        counts[group_of[name]] += 1
     if min_retained < 2:
         raise ValueError("Minimum retained replicates must be at least 2.")
-    exceptions = [sample for sample, count in counts.items() if 0 < count < min_retained]
+    single_exceptions = []
     if freeze:
         if pending:
             raise ValueError(f"{len(pending)} unresolved files; review or exclude them first.")
@@ -487,51 +507,57 @@ def review_selection(batch, tables, decisions, *, freeze=False,
         routine_quick = (routine and settings.get("Active comparison method") == "USDA-style"
                          and settings.get("USDA algorithm") == QUICK_COMPARE_VERSION)
         if routine:
-            for sample, count in counts.items():
+            for key, count in counts.items():
                 # Unknown plans still require every observed scan for Routine QC.
-                target = batch.expected_for(sample)
-                whole = target if target is not None else len(batch.groups[sample])
-                if count and (count != whole or statuses.get(sample) != "Pass"):
+                target = batch.expected_for(key)
+                whole = target if target is not None else len(batch.groups[key])
+                if count and (count != whole or statuses.get(key) != "Pass"):
                     raise ValueError(
-                        f"Routine QC requires whole passing samples: {sample}. "
+                        f"Routine QC requires whole passing samples: {key}. "
                         "Use spectral screening to approve a subset."
                     )
-        for sample, count in counts.items():
+        for key, count in counts.items():
             if not count:
                 continue
-            keep = [name for name in retained if groups[name]["sample"] == sample]
-            target = batch.expected_for(sample)
+            keep = [name for name in retained if group_of[name] == key]
+            target = batch.expected_for(key)
             included = set(keep)
-            scans = [s for s in batch.groups[sample] if s.filename in included]
+            scans = [s for s in batch.groups[key] if s.filename in included]
             issues = group_issues(scans, target)
             if any(values for issue, values in issues.items() if issue != "missing"):
-                raise ValueError(f"Resolve missing, extra or duplicate replicate IDs: {sample}")
+                raise ValueError(f"Resolve missing, extra or duplicate replicate IDs: {key}")
             if routine_quick:
                 # The whole group passed its reference comparisons and any active gates.
                 # Diagnostic all-pair alignments have an independent coverage policy.
                 continue
-            if sample not in batch.aligned:
-                raise ValueError(f"Retained spectra lack valid alignment: {sample}")
-            if any(m is None for a, b, m, _ in batch.pair_data[sample][0]
+            if key not in batch.aligned:
+                raise ValueError(f"Retained spectra lack valid alignment: {key}")
+            if any(m is None for a, b, m, _ in batch.pair_data[key][0]
                    if a.filename in keep and b.filename in keep):
-                raise ValueError(f"Retained spectra contain invalid comparisons: {sample}")
-        for sample in exceptions:
-            keep = [name for name in retained if groups[name]["sample"] == sample]
+                raise ValueError(f"Retained spectra contain invalid comparisons: {key}")
+        for key, count in counts.items():
+            if not 0 < count < min_retained:
+                continue
+            keep = [name for name in retained if group_of[name] == key]
             if (not allow_single or len(keep) != 1
                     or decisions.get(keep[0], {}).get("decision") != "Keep"):
-                raise ValueError(f"Insufficient retained spectra for {sample}; review the sample.")
-    return groups, {
+                raise ValueError(f"Insufficient retained spectra for {key}; review the sample.")
+            single_exceptions.append(groups[keep[0]]["sample"])
+    selection = {
         "frozen": freeze, "retained": retained, "excluded": excluded, "pending": pending,
         "retained_counts": counts, "min_retained": min_retained,
-        "single_exceptions": exceptions if freeze else [],
+        "single_exceptions": single_exceptions,
     }
+    if instruments:
+        selection.update(instrument=instrument, not_included=not_included)
+    return groups, selection
 
 
 def build_manifest(batch, criteria, tables, decisions, *, freeze=False,
-                   min_retained=2, allow_single=False):
+                   min_retained=2, allow_single=False, instrument=None):
     groups, selection = review_selection(
         batch, tables, decisions, freeze=freeze,
-        min_retained=min_retained, allow_single=allow_single,
+        min_retained=min_retained, allow_single=allow_single, instrument=instrument,
     )
     payload = {
         "schema": SCHEMA, "software_version": __version__,
@@ -586,7 +612,9 @@ def validate_manifest(payload, directory, *, frozen=False):
     if frozen:
         selection = payload["selection"]
         retained, excluded = set(selection["retained"]), set(selection["excluded"])
-        if (not retained or retained & excluded or retained | excluded != set(expected)
+        not_included = set(selection.get("not_included", []))
+        if (not retained or retained & excluded or (retained | excluded) & not_included
+                or retained | excluded | not_included != set(expected)
                 or selection["pending"] or not retained <= set(payload["groups"])):
             raise ValueError("QC selection is incomplete or inconsistent.")
     inventory = _inventory(directory, payload["input"].get("laboratory"))
@@ -606,9 +634,10 @@ def filter_reference(frame, columns, payload):
     """Filter exact file names; never replace authoritative reference Sample IDs."""
     retained = set(payload["selection"]["retained"])
     excluded = set(payload["selection"]["excluded"])
+    not_included = set(payload["selection"].get("not_included", []))
     names = frame[columns.reference_file].astype(str)
     samples = frame[columns.sample_id].astype(str)
-    unknown = set(names) - retained - excluded
+    unknown = set(names) - retained - excluded - not_included
     if unknown:
         raise ValueError(f"Reference contains files not covered by QC: {sorted(unknown)[:5]}")
     for name, sample in zip(names, samples):
