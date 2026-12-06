@@ -222,7 +222,8 @@ def prepare_batch(
         min((v[0] for v in native_bounds.values()), default=None),
         max((v[1] for v in native_bounds.values()), default=None),
         expected_overrides={sample: count for sample, count in plans.items()
-                            if count != instrument_targets.get(group_instrument(sample), expected)},
+                            if count != instrument_targets.get(group_instrument(sample), expected)
+                            or sample in (expected_overrides or {})},
         laboratory=laboratory, raw_errors=raw_errors,
         cross_instrument=cross_instrument, sp_metadata=sp_metadata,
         instrument_expected=instrument_expected,
