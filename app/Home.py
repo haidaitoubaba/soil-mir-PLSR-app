@@ -14,7 +14,7 @@ st.set_page_config(
 def render_home():
     st.title("Soil MIR Studio")
     st.caption(
-        "Local-first MIR calibration, nested validation, model export, and prediction"
+        "Local-first spectral QC, PLSR calibration and validation, model export, and prediction"
     )
 
     st.info(
