@@ -8,7 +8,7 @@
 
 ## Verification
 
-The full automated suite passed 484 tests; one optional test that needs the local spectra was skipped. New tests check that every page link stays available in the icon-only menu, that the setting survives page changes and refreshes, and that the narrow menu style still matches the Streamlit version the app ships with.
+The full automated suite passed 504 tests; one optional test that needs the local spectra was skipped. New tests check that every page link stays available in the icon-only menu, that the setting survives page changes and refreshes, and that the narrow menu style still matches the Streamlit version the app ships with.
 
 ## Downloads
 
