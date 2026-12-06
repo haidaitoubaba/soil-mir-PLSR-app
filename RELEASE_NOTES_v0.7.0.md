@@ -29,9 +29,13 @@ Spectral QC shows a warning, without changing any QC result, when:
 - The comparison uses the wavenumber range both instruments cover (for the current Bruker files, up to 3998 cm⁻¹). It gives numbers only. It never changes pass/fail results or which scans a decision strategy keeps.
 - With the same replicate target, folders with only one instrument give the same QC results as v0.6.0.
 
+## Entered values are kept
+
+- A value you type into a field stays when the field is hidden and shown again. For example, after switching **Replicate plan** to **Planned count unknown** and back, the expected replicates you entered are still there. Before, such a field could fall back to its starting value.
+
 ## Verification
 
-The full automated suite passed 498 tests. One optional test that needs the local spectra was skipped there and passed when run with them. Locally, all 247 `.sp` files with a matching PerkinElmer CSV export gave the same wavenumbers and the same absorbance to the four decimals of the CSV. Spectral QC of the 147 Bruker OPUS scans gave identical tables before and after this change.
+The full automated suite passed 531 tests. One optional test that needs the local spectra was skipped there and passed when run with them. Locally, all 247 `.sp` files with a matching PerkinElmer CSV export gave the same wavenumbers and the same absorbance to the four decimals of the CSV. Spectral QC of the 147 Bruker OPUS scans gave identical tables before and after this change.
 
 ## Downloads
 
