@@ -21,8 +21,8 @@ from soil_mir.services.metric_guide import (
     BAND_COLUMN, BAND_EXCEL_FILLS, RATIO_COLUMN, guide_table, ratio_band,
 )
 from soil_mir.services.qc_manifest import (
-    BRUKER, PERKINELMER, decision_source, digest_file, resolve_expected, resolve_groups,
-    scan_instrument,
+    BRUKER, PERKINELMER, decision_source, digest_file, group_instrument, resolve_expected,
+    resolve_groups, scan_instrument,
 )
 from soil_mir.qc import (
     QUICK_COMPARE_VERSION, REGIONS, align_group, classify_advanced, classify_pair,
@@ -76,16 +76,18 @@ class Batch:
     cross_instrument: dict = field(default_factory=dict)
     # PerkinElmer .sp file -> metadata read from the file, for QC warnings only.
     sp_metadata: dict = field(default_factory=dict)
+    instrument_expected: dict | None = None
 
     def expected_for(self, sample):
-        return (self.expected_overrides or {}).get(sample, self.expected)
+        fallback = (self.instrument_expected or {}).get(group_instrument(sample), self.expected)
+        return (self.expected_overrides or {}).get(sample, fallback)
 
 
 def prepare_batch(
     directory, *, pattern="Auto", batch_label="", expected=3,
     lower=600., upper=4000., exclude_co2=False, regions=REGIONS,
     cache_root=None, progress=None, mapping=None, range_mode="auto", expected_overrides=None,
-    laboratory=None,
+    laboratory=None, instrument_expected=None,
 ):
     directory = str(Path(directory).expanduser().resolve())
     inventory = file_inventory(directory, laboratory)
@@ -106,7 +108,8 @@ def prepare_batch(
     elif (lower is None or upper is None
           or not np.isfinite([lower, upper]).all() or lower >= upper):
         raise ValueError("QC spectral minimum must be below maximum.")
-    plans = resolve_expected(groups, expected, mapping, expected_overrides)
+    plans = resolve_expected(groups, expected, mapping, expected_overrides, instrument_expected)
+    instrument_targets = instrument_expected or {}
     raw, errors, aligned, pair_data = {}, {}, {}, {}
     if progress:
         progress(0., "Reading spectra")
@@ -219,9 +222,10 @@ def prepare_batch(
         min((v[0] for v in native_bounds.values()), default=None),
         max((v[1] for v in native_bounds.values()), default=None),
         expected_overrides={sample: count for sample, count in plans.items()
-                            if count != expected or sample in (expected_overrides or {})},
+                            if count != instrument_targets.get(group_instrument(sample), expected)},
         laboratory=laboratory, raw_errors=raw_errors,
         cross_instrument=cross_instrument, sp_metadata=sp_metadata,
+        instrument_expected=instrument_expected,
     )
 
 
@@ -1140,6 +1144,8 @@ def evaluate_batch(batch, criteria, decisions=None):
     settings = {
         "Directory": batch.directory, "Batch": batch.batch_label, "Pattern": batch.pattern,
         "Expected replicates": batch.expected, "Lower": batch.lower, "Upper": batch.upper,
+        **{f"Expected replicates — {instrument}": count
+           for instrument, count in sorted((batch.instrument_expected or {}).items())},
         "Sample plans": "Unknown plans use observed scans for pair counts; "
                         "planned completeness stays unknown.",
         "Pass rate denominator": "All identified samples; evaluable rate excludes Incomplete",

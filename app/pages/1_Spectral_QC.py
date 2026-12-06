@@ -35,9 +35,10 @@ from soil_mir.services.metric_guide import (
 )
 from soil_mir.services.qc_manifest import (
     DECISION_ORDER, apply_review_edits, batch_instruments, build_manifest,
-    decision_export_rows, export_decision_spectra, read_mapping, review_matches_inputs,
-    resolve_expected, resolve_groups, review_matches_criteria, saved_score_method,
-    review_history_push, review_history_undo, review_selection, save_manifest, validate_manifest,
+    decision_export_rows, detect_expected, export_decision_spectra, read_mapping,
+    resolve_expected, resolve_groups, review_history_push, review_history_undo,
+    review_matches_criteria, review_matches_inputs, review_selection, save_manifest,
+    saved_score_method, validate_manifest,
 )
 
 SCORE_COLUMNS = (
@@ -335,10 +336,6 @@ if section == "Setup":
     count_mode = remember_widget(b, "selectbox", "Replicate plan", key="qc_count_mode",
                                  options=["Batch default with sample exceptions",
                                           "Planned count unknown"])
-    expected = None
-    if count_mode != "Planned count unknown":
-        expected = remember_widget(b, "number_input", "Expected replicates per sample",
-                                   key="qc_expected", min_value=2, value=3, step=1)
     if pattern == "Custom":
         if ("rc6_value_qc_custom_pattern" in state and "rc6_value_qc_custom_syntax" not in state):
             reset_remembered("qc_custom_syntax", "Advanced regular expression")
@@ -505,13 +502,54 @@ if section == "Setup":
             embedded = {name: embedded[name] for name in names if name in embedded}
         groups, unmatched, detected = resolve_groups(names, pattern, mapping, embedded=embedded)
         scope = hashlib.sha256(repr((directory, inventory, pattern, mapping)).encode()).hexdigest()
+        expected, instrument_expected = None, None
+        if count_mode != "Planned count unknown":
+            guesses = detect_expected(groups)
+            new_scope = state.get("qc_expected_scope") != scope
+            chosen_targets = {}
+            for instrument, guess in sorted(guesses.items(), key=lambda item: item[0] or ""):
+                key = f"qc_expected_{instrument.lower()}" if instrument else "qc_expected"
+                label = "Expected replicates per sample"
+                if instrument:
+                    label += f" — {instrument}"
+                if new_scope:
+                    reset_remembered(key, guess.count)
+                target = remember_widget(
+                    st, "number_input", label, key=key, min_value=2, step=1,
+                )
+                chosen_targets[instrument] = target
+                if guess.consistent:
+                    samples = f"{instrument} samples" if instrument else "samples"
+                    st.caption(f"Most {samples} have {guess.count} scans.")
+                else:
+                    st.caption(f"Suggested target from this folder is {guess.count} scans.")
+                    counts = "; ".join(
+                        f"{count} {'scan' if count == 1 else 'scans'}: "
+                        f"{frequency} {'sample' if frequency == 1 else 'samples'}"
+                        for count, frequency in sorted(guess.counts.items())
+                    )
+                    samples = f"{instrument} samples" if instrument else "Samples"
+                    observations = ("have different numbers of scans" if len(guess.counts) > 1
+                                    else "have fewer than two scans each")
+                    st.info(
+                        f"{samples} {observations} ({counts}). The target is set to {target}. "
+                        "If this batch was planned with different numbers of scans per sample, "
+                        "set Replicate plan to Planned count unknown."
+                    )
+            state.qc_expected_scope = scope
+            if None in chosen_targets:
+                expected = chosen_targets[None]
+            elif chosen_targets:
+                instrument_expected = chosen_targets
         if state.get("qc_override_scope") != scope:
             state.qc_override_scope = scope
             state.qc_sample_overrides = {}
         overrides = state.qc_sample_overrides
-        defaults = resolve_expected(groups, expected, mapping)
+        defaults = resolve_expected(
+            groups, expected, mapping, instrument_expected=instrument_expected,
+        )
         with st.expander("Edit expected replicates by sample"):
-            st.caption("Blank override uses the mapping or batch setting. "
+            st.caption("Blank override uses the mapping or the applicable replicate target. "
                        "The identity table can also include an Expected replicates column.")
             if groups:
                 rows = [{"Sample ID": sample, "Default": defaults[sample],
@@ -526,11 +564,11 @@ if section == "Setup":
                     if st.form_submit_button("Apply sample targets"):
                         updated = {row["Sample ID"]: int(row["Override"])
                                    for row in edits.to_dict("records") if pd.notna(row["Override"])}
-                        resolve_expected(groups, expected, mapping, updated)
+                        resolve_expected(groups, expected, mapping, updated, instrument_expected)
                         state.qc_sample_overrides = updated
                         state.qc_override_revision = state.get("qc_override_revision", 0) + 1
                         st.rerun()
-        targets = resolve_expected(groups, expected, mapping, overrides)
+        targets = resolve_expected(groups, expected, mapping, overrides, instrument_expected)
         preview, details = [], []
         for sample, scans in groups.items():
             target = targets[sample]
@@ -569,7 +607,7 @@ if section == "Setup":
         invalidate_source(st.session_state, "Input files have changed.")
     config = (directory, inventory, pattern, batch_label, expected, lower, upper,
               exclude_co2, regions, mapping, range_mode, overrides, laboratory,
-              criteria.usda_algorithm)
+              criteria.usda_algorithm, instrument_expected)
     st.session_state.rc6_qc_setup = (config, criteria, output)
     if st.button("Run QC", type="primary", disabled=not groups):
         progress = st.progress(0., text="Reading spectra")
@@ -580,7 +618,7 @@ if section == "Setup":
                 cache_root=Path.home() / ".soil_mir_app" / "qc_cache",
                 progress=lambda fraction, message: progress.progress(fraction, text=message),
                 mapping=mapping, range_mode=range_mode, expected_overrides=overrides,
-                laboratory=laboratory,
+                laboratory=laboratory, instrument_expected=instrument_expected,
             )
             if data.inventory != inventory or file_inventory(directory, laboratory) != inventory:
                 raise ValueError("Input files changed during QC. Run QC again.")
@@ -624,7 +662,7 @@ else:
         st.info("Complete Setup and run QC first.")
         st.stop()
     config, criteria, output = context
-    directory, inventory, _, batch_label, expected, *_ = config
+    directory, inventory, _, batch_label, *_ = config
     try:
         if canonical_directory(directory) != canonical_directory(current_directory):
             invalidate_source(state, "The spectral source changed.")
@@ -699,7 +737,13 @@ if section == "Setup":
 if not output and section == "Calibration":
     st.warning("Choose a QC output directory in Setup.")
     st.stop()
-plan_label = (f"Batch target {expected}" if expected is not None else "Planned count unknown")
+if data.instrument_expected:
+    plan_label = "Targets " + " · ".join(
+        f"{instrument} {count}" for instrument, count in sorted(data.instrument_expected.items())
+    )
+else:
+    plan_label = (f"Batch target {data.expected}" if data.expected is not None
+                  else "Planned count unknown")
 if data.expected_overrides:
     plan_label += f" · {len(data.expected_overrides)} sample-specific targets"
 source_name = batch_label or data.laboratory or Path(directory).name

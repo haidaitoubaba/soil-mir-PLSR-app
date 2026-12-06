@@ -19,6 +19,7 @@ Spectral QC shows a warning, without changing any QC result, when:
 ## Comparing Bruker and PerkinElmer scans of the same samples
 
 - When one QC folder holds Bruker OPUS (`.0`) and PerkinElmer (`.sp`) scans, replicates are still checked within each instrument. Samples appear as, for example, `NSDA-1030 [Bruker]` and `NSDA-1030 [PerkinElmer]`.
+- Spectral QC pre-fills editable replicate targets from the most common scan count in the folder, separately for each instrument in a mixed folder, and suggests **Planned count unknown** when scan counts vary substantially.
 - For a folder with both instruments, **Calibration** asks which instrument to use and freezes only that instrument's reviewed scans for calibration.
 - Samples scanned on both instruments get a **Cross-instrument comparison** under Diagnostics and in the QC report. For every Bruker × PerkinElmer pair it lists Pearson r, NRMSE, SAM and regional RMSE. Each sample also shows the replicate differences of both instruments and how many times larger the cross-instrument difference is.
 - Diagnostics has a **How to read these metrics** panel that explains each value (Pearson r, RMSE, NRMSE, SAM, mean difference, regional RMSE and the cross ÷ replicate ratio), shows the replicate thresholds in use, and says what each wavenumber region mainly reflects. Hover over a column name for a one-line explanation. The QC report has the same text in the sheet **How to read**.
@@ -26,11 +27,11 @@ Spectral QC shows a warning, without changing any QC result, when:
 - Regional RMSE at the spectrum edges uses the part of each region both instruments cover, and the column name shows the range used (for the current files, 3600–3998 and 450–600 cm⁻¹). A region with fewer than 10 shared points stays empty, and the Reason column says why.
 - Diagnostics plots every scan of a chosen sample from both instruments in one chart (blue for Bruker, orange for PerkinElmer), with a second chart of the Bruker mean minus the PerkinElmer mean. Both charts offer the same **Display preprocessing** options as the other spectra plots. The QC report adds a **Cross-instrument mean diff** sheet with the mean, RMS and largest difference for the full range and each region, for every sample.
 - The comparison uses the wavenumber range both instruments cover (for the current Bruker files, up to 3998 cm⁻¹). It gives numbers only. It never changes pass/fail results or which scans a decision strategy keeps.
-- Folders with only one instrument give the same QC results as v0.6.0.
+- With the same replicate target, folders with only one instrument give the same QC results as v0.6.0.
 
 ## Verification
 
-The full automated suite passed 480 tests. One optional test that needs the local spectra was skipped there and passed when run with them. Locally, all 247 `.sp` files with a matching PerkinElmer CSV export gave the same wavenumbers and the same absorbance to the four decimals of the CSV. Spectral QC of the 147 Bruker OPUS scans gave identical tables before and after this change.
+The full automated suite passed 498 tests. One optional test that needs the local spectra was skipped there and passed when run with them. Locally, all 247 `.sp` files with a matching PerkinElmer CSV export gave the same wavenumbers and the same absorbance to the four decimals of the CSV. Spectral QC of the 147 Bruker OPUS scans gave identical tables before and after this change.
 
 ## Downloads
 

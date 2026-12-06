@@ -37,7 +37,10 @@ or `{sample}XS{rep}`, and advanced regular expressions. An optional CSV/XLSX ide
 uses `File Name`, `Sample`, `Replicate` and optionally `Well`. This is a separate input
 from the measured spectra.
 
-Set a batch replicate target, then use **Edit expected replicates by sample** for exceptions.
+Setup pre-fills editable replicate targets from the most common scan count in the folder,
+separately for each instrument in a mixed folder, and suggests **Planned count unknown**
+when scan counts vary substantially.
+Use **Edit expected replicates by sample** for exceptions.
 A mapping may also supply `Expected replicates` per sample. For historical scans, choose
 **Planned count unknown**. Inspect **Plan completeness** separately from **Sample QC**.
 A single scan cannot establish repeatability. Under **Routine QC → USDA-style**, choose

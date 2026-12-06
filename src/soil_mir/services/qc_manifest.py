@@ -8,9 +8,11 @@ from soil_mir.io.spectra import source_path
 import hashlib
 import json
 import shutil
-from collections import defaultdict
+from collections import Counter, defaultdict
+from collections.abc import Iterable
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import NamedTuple
 
 import pandas as pd
 
@@ -74,18 +76,27 @@ def _mapping_expectations(mapping):
     return plans
 
 
-def resolve_expected(groups, expected=3, mapping=None, expected_overrides=None):
-    """Resolve the batch default, mapping plan, then explicit per-sample edits."""
+def resolve_expected(
+    groups, expected=3, mapping=None, expected_overrides=None, instrument_expected=None,
+):
+    """Apply instrument defaults, mapping plans and explicit per-sample edits in order."""
     validate_expected(expected)
+    instrument_targets = instrument_expected or {}
+    for count in instrument_targets.values():
+        validate_expected(count)
     plans = _mapping_expectations(mapping)
     for sample, count in (expected_overrides or {}).items():
         if sample not in groups:
             raise ValueError(f"Expected replicates override refers to an absent sample: {sample}")
         validate_expected(count)
-        plans[sample] = count
     # An instrument group inherits the mapping plan of its physical sample.
-    return {sample: plans.get(sample, plans.get(scans[0].sample if scans else sample, expected))
-            for sample, scans in groups.items()}
+    resolved = {}
+    for sample, scans in groups.items():
+        fallback = instrument_targets.get(group_instrument(sample), expected)
+        physical = scans[0].sample if scans else sample
+        resolved[sample] = plans.get(sample, plans.get(physical, fallback))
+    resolved.update(expected_overrides or {})
+    return resolved
 
 
 BRUKER, PERKINELMER, CSV_SOURCE = "Bruker", "PerkinElmer", "CSV"
@@ -99,11 +110,24 @@ def scan_instrument(name):
     return BRUKER if suffix[1:].isdigit() else CSV_SOURCE
 
 
+def group_instrument(key: str) -> str | None:
+    """Read the instrument suffix attached by split_instruments."""
+    for instrument in (BRUKER, PERKINELMER, CSV_SOURCE):
+        if key.endswith(f" [{instrument}]"):
+            return instrument
+    return None
+
+
+def _splits_instruments(kinds: Iterable[str]) -> bool:
+    kinds = set(kinds)
+    return PERKINELMER in kinds and len(kinds) > 1
+
+
 def batch_instruments(batch) -> list[str]:
     """Return the instrument choices for a batch with split QC groups."""
     kinds = {scan_instrument(scan.filename)
              for scans in batch.groups.values() for scan in scans}
-    return sorted(kinds) if PERKINELMER in kinds and len(kinds) > 1 else []
+    return sorted(kinds) if _splits_instruments(kinds) else []
 
 
 def split_instruments(groups):
@@ -113,13 +137,40 @@ def split_instruments(groups):
     """
     kinds = {scan.filename: scan_instrument(scan.filename)
              for scans in groups.values() for scan in scans}
-    if PERKINELMER not in kinds.values() or len(set(kinds.values())) < 2:
+    if not _splits_instruments(kinds.values()):
         return groups
     split = {}
     for sample, scans in groups.items():
         for scan in scans:
             split.setdefault(f"{sample} [{kinds[scan.filename]}]", []).append(scan)
     return split
+
+
+class ExpectedGuess(NamedTuple):
+    count: int
+    consistent: bool
+    counts: dict[int, int]
+
+
+def detect_expected(groups: dict[str, list[Scan]]) -> dict[str | None, ExpectedGuess]:
+    """Estimate the planned count from observed sample groups."""
+    split = _splits_instruments(
+        scan_instrument(scan.filename) for scans in groups.values() for scan in scans
+    )
+    distributions: dict[str | None, Counter[int]] = defaultdict(Counter)
+    for scans in groups.values():
+        if split and not scans:
+            continue
+        instrument = scan_instrument(scans[0].filename) if split else None
+        distributions[instrument][len(scans)] += 1
+    guesses = {}
+    for instrument, counts in distributions.items():
+        ranked = sorted(counts, key=lambda count: (counts[count], count), reverse=True)
+        mode = ranked[0]
+        runner_up = counts[ranked[1]] if len(ranked) > 1 else 0
+        consistent = mode >= 2 and runner_up < counts[mode] and runner_up * 5 < sum(counts.values())
+        guesses[instrument] = ExpectedGuess(max(2, mode), consistent, dict(counts))
+    return guesses
 
 
 def resolve_groups(names, pattern, mapping=None, *, embedded=None):
@@ -219,6 +270,8 @@ def input_settings(batch):
         **({"laboratory": batch.laboratory} if batch.laboratory is not None else {}),
         "directory": batch.directory, "pattern": batch.pattern, "batch_label": batch.batch_label,
         "expected": batch.expected, "lower": batch.lower, "upper": batch.upper,
+        **({"instrument_expected": batch.instrument_expected}
+           if batch.instrument_expected is not None else {}),
         **({"expected_overrides": batch.expected_overrides} if batch.expected_overrides else {}),
         "exclude_co2": batch.exclude_co2, "regions": [list(r) for r in batch.regions],
         "mapping": batch.mapping, "opus_axis_mode": "native_npt",
