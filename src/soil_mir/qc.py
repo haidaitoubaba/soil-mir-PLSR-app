@@ -124,7 +124,7 @@ def _scan_name_parts(filename):
     source, separator, identifier = filename.partition("::")
     matrix = bool(separator and source.lower().endswith(".csv"))
     name = unquote(identifier) if matrix else filename
-    extension = re.search(r"\.(?:[0-9]+|csv)$", name, re.IGNORECASE)
+    extension = re.search(r"\.(?:[0-9]+|csv|sp)$", name, re.IGNORECASE)
     if extension:
         return name, name[:extension.start()]
     return (name, name) if matrix else (name, "")

@@ -161,6 +161,7 @@ def preview_model(path, entry=None):
         if bundle.get("selected_regions_cm1") is not None else None,
         "CO₂ excluded": bundle.get("exclude_co2"),
         "OPUS axis mode (recorded)": bundle.get("opus_axis_mode"),
+        "Spectral file format (recorded)": bundle.get("source_format"),
         "Training samples": bundle.get("training_sample_count"),
         "Training spectra": bundle.get("training_spectrum_count"),
         "RMSECV tolerance (%)": bundle.get("rmsecv_tolerance_pct"),

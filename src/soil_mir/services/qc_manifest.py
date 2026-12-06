@@ -8,9 +8,11 @@ from soil_mir.io.spectra import source_path
 import hashlib
 import json
 import shutil
-from collections import defaultdict
+from collections import Counter, defaultdict
+from collections.abc import Iterable
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import NamedTuple
 
 import pandas as pd
 
@@ -74,19 +76,109 @@ def _mapping_expectations(mapping):
     return plans
 
 
-def resolve_expected(groups, expected=3, mapping=None, expected_overrides=None):
-    """Resolve the batch default, mapping plan, then explicit per-sample edits."""
+def resolve_expected(
+    groups, expected=3, mapping=None, expected_overrides=None, instrument_expected=None,
+):
+    """Apply instrument defaults, mapping plans and explicit per-sample edits in order."""
     validate_expected(expected)
+    instrument_targets = instrument_expected or {}
+    for count in instrument_targets.values():
+        validate_expected(count)
     plans = _mapping_expectations(mapping)
     for sample, count in (expected_overrides or {}).items():
         if sample not in groups:
             raise ValueError(f"Expected replicates override refers to an absent sample: {sample}")
         validate_expected(count)
-        plans[sample] = count
-    return {sample: plans.get(sample, expected) for sample in groups}
+    # An instrument group inherits the mapping plan of its physical sample.
+    resolved = {}
+    for sample, scans in groups.items():
+        fallback = instrument_targets.get(group_instrument(sample), expected)
+        physical = scans[0].sample if scans else sample
+        resolved[sample] = plans.get(sample, plans.get(physical, fallback))
+    resolved.update(expected_overrides or {})
+    return resolved
+
+
+BRUKER, PERKINELMER, CSV_SOURCE = "Bruker", "PerkinElmer", "CSV"
+
+
+def scan_instrument(name):
+    """Identify the instrument from the source file format."""
+    suffix = source_path(".", name).suffix.lower()
+    if suffix == ".sp":
+        return PERKINELMER
+    return BRUKER if suffix[1:].isdigit() else CSV_SOURCE
+
+
+def group_instrument(key: str) -> str | None:
+    """Read the instrument suffix attached by split_instruments."""
+    for instrument in (BRUKER, PERKINELMER, CSV_SOURCE):
+        if key.endswith(f" [{instrument}]"):
+            return instrument
+    return None
+
+
+def _splits_instruments(kinds: Iterable[str]) -> bool:
+    kinds = set(kinds)
+    return PERKINELMER in kinds and len(kinds) > 1
+
+
+def batch_instruments(batch) -> list[str]:
+    """Return the instrument choices for a batch with split QC groups."""
+    kinds = {scan_instrument(scan.filename)
+             for scans in batch.groups.values() for scan in scans}
+    return sorted(kinds) if _splits_instruments(kinds) else []
+
+
+def split_instruments(groups):
+    """Keep replicate QC within one instrument when PerkinElmer scans join other formats.
+
+    Without PerkinElmer .sp scans, or with .sp scans only, groups are returned unchanged.
+    """
+    kinds = {scan.filename: scan_instrument(scan.filename)
+             for scans in groups.values() for scan in scans}
+    if not _splits_instruments(kinds.values()):
+        return groups
+    split = {}
+    for sample, scans in groups.items():
+        for scan in scans:
+            split.setdefault(f"{sample} [{kinds[scan.filename]}]", []).append(scan)
+    return split
+
+
+class ExpectedGuess(NamedTuple):
+    count: int
+    consistent: bool
+    counts: dict[int, int]
+
+
+def detect_expected(groups: dict[str, list[Scan]]) -> dict[str | None, ExpectedGuess]:
+    """Estimate the planned count from observed sample groups."""
+    split = _splits_instruments(
+        scan_instrument(scan.filename) for scans in groups.values() for scan in scans
+    )
+    distributions: dict[str | None, Counter[int]] = defaultdict(Counter)
+    for scans in groups.values():
+        if split and not scans:
+            continue
+        instrument = scan_instrument(scans[0].filename) if split else None
+        distributions[instrument][len(scans)] += 1
+    guesses = {}
+    for instrument, counts in distributions.items():
+        ranked = sorted(counts, key=lambda count: (counts[count], count), reverse=True)
+        mode = ranked[0]
+        runner_up = counts[ranked[1]] if len(ranked) > 1 else 0
+        consistent = mode >= 2 and runner_up < counts[mode] and runner_up * 5 < sum(counts.values())
+        guesses[instrument] = ExpectedGuess(max(2, mode), consistent, dict(counts))
+    return guesses
 
 
 def resolve_groups(names, pattern, mapping=None, *, embedded=None):
+    groups, unmatched, detected = _resolve_groups(names, pattern, mapping, embedded=embedded)
+    return split_instruments(groups), unmatched, detected
+
+
+def _resolve_groups(names, pattern, mapping=None, *, embedded=None):
     if mapping is None and embedded and pattern == "Auto":
         native = {name: row for name, row in embedded.items() if row.get("sample_id")}
         if native:
@@ -178,6 +270,8 @@ def input_settings(batch):
         **({"laboratory": batch.laboratory} if batch.laboratory is not None else {}),
         "directory": batch.directory, "pattern": batch.pattern, "batch_label": batch.batch_label,
         "expected": batch.expected, "lower": batch.lower, "upper": batch.upper,
+        **({"instrument_expected": batch.instrument_expected}
+           if batch.instrument_expected is not None else {}),
         **({"expected_overrides": batch.expected_overrides} if batch.expected_overrides else {}),
         "exclude_co2": batch.exclude_co2, "regions": [list(r) for r in batch.regions],
         "mapping": batch.mapping, "opus_axis_mode": "native_npt",
@@ -339,6 +433,7 @@ def export_decision_spectra(batch, tables, decisions, choices, destination, crit
     target.mkdir(exist_ok=False)
     try:
         identities = {scan.filename: scan for scans in batch.groups.values() for scan in scans}
+        group_of = {scan.filename: key for key, scans in batch.groups.items() for scan in scans}
         mapping_rows = defaultdict(list)
         matrix_folders = set()
         matrix_weights = read_scan_weights(source, [row["File Name"] for row in rows
@@ -373,10 +468,11 @@ def export_decision_spectra(batch, tables, decisions, choices, destination, crit
             row["Relative path"] = copied.relative_to(target).as_posix()
             if name in identities:
                 scan = identities[name]
+                row["Sample"] = scan.sample
                 mapping_rows[folder].append({
                     "File Name": copied.name, "Sample": scan.sample,
                     "Replicate": scan.replicate if scan.replicate > 0 else "",
-                    "Well": scan.well, "Expected replicates": batch.expected_for(scan.sample),
+                    "Well": scan.well, "Expected replicates": batch.expected_for(group_of[name]),
                     "Source scan key": name,
                 })
         for folder in matrix_folders:
@@ -405,7 +501,11 @@ def export_decision_spectra(batch, tables, decisions, choices, destination, crit
 
 
 def review_selection(batch, tables, decisions, *, freeze=False,
-                     min_retained=2, allow_single=False):
+                     min_retained=2, allow_single=False, instrument=None):
+    instruments = batch_instruments(batch)
+    if ((instrument is not None and instrument not in instruments)
+            or (freeze and instruments and instrument is None)):
+        raise ValueError("Choose the instrument to use for calibration.")
     names = {row[0] for row in batch.inventory}
     if set(decisions) - names:
         raise ValueError("Review contains files outside the batch.")
@@ -419,30 +519,37 @@ def review_selection(batch, tables, decisions, *, freeze=False,
                              "replicate": scan.replicate if scan.replicate > 0 else None,
                              "well": scan.well}
               for scans in batch.groups.values() for scan in scans}
+    group_of = {scan.filename: key for key, scans in batch.groups.items() for scan in scans}
     statuses = dict(zip(tables["Sample QC"].get("Sample ID", []),
                         tables["Sample QC"].get("Sample QC", [])))
     file_status = dict(zip(tables["File QC"]["File Name"], tables["File QC"]["File Diagnosis"]))
-    retained, excluded, pending = [], [], []
+    retained, excluded, pending, not_included = [], [], [], []
     for name in sorted(names):
+        if instrument is not None and scan_instrument(name) != instrument:
+            not_included.append(name)
+            continue
         decision = decisions.get(name, {})
         choice = decision.get("decision", "Pending review")
-        sample = groups.get(name, {}).get("sample")
+        key = group_of.get(name)
         if choice in {"Exclude", "Rescan required"}:
             excluded.append(name)
         elif choice == "Keep":
-            if sample is None or file_status[name] == "Invalid":
+            if key is None or file_status[name] == "Invalid":
                 raise ValueError(f"Unmatched or unreadable file cannot be approved: {name}")
             retained.append(name)
-        elif name not in decisions and statuses.get(sample) == "Pass":
+        elif name not in decisions and statuses.get(key) == "Pass":
             retained.append(name)  # only frozen by explicit batch confirmation
         else:
             pending.append(name)
-    counts = {sample: 0 for sample in batch.groups}
+    counts = {
+        key: 0 for key, scans in batch.groups.items()
+        if instrument is None or any(scan_instrument(scan.filename) == instrument for scan in scans)
+    }
     for name in retained:
-        counts[groups[name]["sample"]] += 1
+        counts[group_of[name]] += 1
     if min_retained < 2:
         raise ValueError("Minimum retained replicates must be at least 2.")
-    exceptions = [sample for sample, count in counts.items() if 0 < count < min_retained]
+    single_exceptions = []
     if freeze:
         if pending:
             raise ValueError(f"{len(pending)} unresolved files; review or exclude them first.")
@@ -453,51 +560,57 @@ def review_selection(batch, tables, decisions, *, freeze=False,
         routine_quick = (routine and settings.get("Active comparison method") == "USDA-style"
                          and settings.get("USDA algorithm") == QUICK_COMPARE_VERSION)
         if routine:
-            for sample, count in counts.items():
+            for key, count in counts.items():
                 # Unknown plans still require every observed scan for Routine QC.
-                target = batch.expected_for(sample)
-                whole = target if target is not None else len(batch.groups[sample])
-                if count and (count != whole or statuses.get(sample) != "Pass"):
+                target = batch.expected_for(key)
+                whole = target if target is not None else len(batch.groups[key])
+                if count and (count != whole or statuses.get(key) != "Pass"):
                     raise ValueError(
-                        f"Routine QC requires whole passing samples: {sample}. "
+                        f"Routine QC requires whole passing samples: {key}. "
                         "Use spectral screening to approve a subset."
                     )
-        for sample, count in counts.items():
+        for key, count in counts.items():
             if not count:
                 continue
-            keep = [name for name in retained if groups[name]["sample"] == sample]
-            target = batch.expected_for(sample)
+            keep = [name for name in retained if group_of[name] == key]
+            target = batch.expected_for(key)
             included = set(keep)
-            scans = [s for s in batch.groups[sample] if s.filename in included]
+            scans = [s for s in batch.groups[key] if s.filename in included]
             issues = group_issues(scans, target)
             if any(values for issue, values in issues.items() if issue != "missing"):
-                raise ValueError(f"Resolve missing, extra or duplicate replicate IDs: {sample}")
+                raise ValueError(f"Resolve missing, extra or duplicate replicate IDs: {key}")
             if routine_quick:
                 # The whole group passed its reference comparisons and any active gates.
                 # Diagnostic all-pair alignments have an independent coverage policy.
                 continue
-            if sample not in batch.aligned:
-                raise ValueError(f"Retained spectra lack valid alignment: {sample}")
-            if any(m is None for a, b, m, _ in batch.pair_data[sample][0]
+            if key not in batch.aligned:
+                raise ValueError(f"Retained spectra lack valid alignment: {key}")
+            if any(m is None for a, b, m, _ in batch.pair_data[key][0]
                    if a.filename in keep and b.filename in keep):
-                raise ValueError(f"Retained spectra contain invalid comparisons: {sample}")
-        for sample in exceptions:
-            keep = [name for name in retained if groups[name]["sample"] == sample]
+                raise ValueError(f"Retained spectra contain invalid comparisons: {key}")
+        for key, count in counts.items():
+            if not 0 < count < min_retained:
+                continue
+            keep = [name for name in retained if group_of[name] == key]
             if (not allow_single or len(keep) != 1
                     or decisions.get(keep[0], {}).get("decision") != "Keep"):
-                raise ValueError(f"Insufficient retained spectra for {sample}; review the sample.")
-    return groups, {
+                raise ValueError(f"Insufficient retained spectra for {key}; review the sample.")
+            single_exceptions.append(groups[keep[0]]["sample"])
+    selection = {
         "frozen": freeze, "retained": retained, "excluded": excluded, "pending": pending,
         "retained_counts": counts, "min_retained": min_retained,
-        "single_exceptions": exceptions if freeze else [],
+        "single_exceptions": single_exceptions,
     }
+    if instruments:
+        selection.update(instrument=instrument, not_included=not_included)
+    return groups, selection
 
 
 def build_manifest(batch, criteria, tables, decisions, *, freeze=False,
-                   min_retained=2, allow_single=False):
+                   min_retained=2, allow_single=False, instrument=None):
     groups, selection = review_selection(
         batch, tables, decisions, freeze=freeze,
-        min_retained=min_retained, allow_single=allow_single,
+        min_retained=min_retained, allow_single=allow_single, instrument=instrument,
     )
     payload = {
         "schema": SCHEMA, "software_version": __version__,
@@ -552,7 +665,9 @@ def validate_manifest(payload, directory, *, frozen=False):
     if frozen:
         selection = payload["selection"]
         retained, excluded = set(selection["retained"]), set(selection["excluded"])
-        if (not retained or retained & excluded or retained | excluded != set(expected)
+        not_included = set(selection.get("not_included", []))
+        if (not retained or retained & excluded or (retained | excluded) & not_included
+                or retained | excluded | not_included != set(expected)
                 or selection["pending"] or not retained <= set(payload["groups"])):
             raise ValueError("QC selection is incomplete or inconsistent.")
     inventory = _inventory(directory, payload["input"].get("laboratory"))
@@ -572,9 +687,10 @@ def filter_reference(frame, columns, payload):
     """Filter exact file names; never replace authoritative reference Sample IDs."""
     retained = set(payload["selection"]["retained"])
     excluded = set(payload["selection"]["excluded"])
+    not_included = set(payload["selection"].get("not_included", []))
     names = frame[columns.reference_file].astype(str)
     samples = frame[columns.sample_id].astype(str)
-    unknown = set(names) - retained - excluded
+    unknown = set(names) - retained - excluded - not_included
     if unknown:
         raise ValueError(f"Reference contains files not covered by QC: {sorted(unknown)[:5]}")
     for name, sample in zip(names, samples):

@@ -24,7 +24,8 @@ def render_home():
 
     st.subheader("Standalone spectral quality control")
     st.page_link("pages/1_Spectral_QC.py", label="Spectral QC", icon=":material/document_scanner:")
-    st.caption("Compare OPUS or CSV replicate spectra without reference values or model training.")
+    st.caption("Compare OPUS, CSV or PerkinElmer .sp replicate spectra without reference values "
+               "or model training.")
 
     st.subheader("Calibration")
     cleanup, modeling_data = st.columns(2)
@@ -40,9 +41,10 @@ def render_home():
     st.subheader("Local-first design")
     st.write(
         "Original spectra and laboratory reference data stay on your computer. "
-        "Parsed OPUS spectra are cached locally using file signatures so repeated STC/STN "
-        "runs do not need to re-read unchanged binary files. Each run writes a manifest, "
-        "Excel results, resolved settings, split information, and a reusable final model."
+        "Parsed OPUS and PerkinElmer .sp spectra are cached locally using file signatures so "
+        "repeated STC/STN runs do not need to re-read unchanged binary files. "
+        "Each run writes a manifest, Excel results, resolved settings, split information, "
+        "and a reusable final model."
     )
 
 

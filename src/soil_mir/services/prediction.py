@@ -307,7 +307,7 @@ def _load_readable_external_candidates(
             else ""
         )
         raise ValueError(
-            "No readable Bruker OPUS files were found in the selected folder. "
+            "No readable Bruker OPUS or PerkinElmer .sp files were found in the selected folder. "
             "Numeric extensions such as .0 or .1 are supported, and files with "
             "other names are also accepted when they contain readable OPUS data."
             + detail
@@ -336,11 +336,11 @@ def load_external_opus_library(
     np.ndarray,
     object,
 ]:
-    """Load and align an external OPUS library.
+    """Load and align an external spectra library.
 
     When filenames are supplied by an external-validation reference table, load
     exactly those files regardless of filename extension. Prediction-only mode
-    keeps the fast numeric-extension path, then falls back to probing regular
+    uses discovery by supported extension, then falls back to probing regular
     files for readable Bruker OPUS data when necessary.
     """
     if filenames is not None:
@@ -533,7 +533,7 @@ def predict_external_dataset(
     """Predict external spectra and optionally calculate validation metrics.
 
     With a reference table, file order and replicate grouping come from the
-    reference worksheet. Without a reference, every OPUS file is its own sample,
+    reference worksheet. Without a reference, every scan is its own sample,
     matching the authoritative external-prediction script.
     """
     _validate_bundle(bundle)

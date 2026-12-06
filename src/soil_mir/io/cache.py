@@ -8,6 +8,7 @@ import joblib
 import numpy as np
 
 from soil_mir.io.opus import OPUS_NATIVE, read_opus_spectrum, validate_wavenumbers
+from soil_mir.io.perkinelmer import PE_SP_SUFFIX, read_pe_sp
 
 
 CACHE_VERSION = 2
@@ -97,6 +98,7 @@ def load_opus_spectra_cached(
     content_hashes: dict[str, str] | None = None,
     require_absorbance: bool = False,
 ) -> tuple[dict[str, tuple[np.ndarray, np.ndarray]], OpusCacheStats]:
+    """Cache binary spectra using the reader selected by file extension."""
     directory = Path(spectra_dir).expanduser().resolve()
     if not directory.is_dir():
         raise FileNotFoundError(f"OPUS directory not found: {directory}")
@@ -120,9 +122,13 @@ def load_opus_spectra_cached(
 
     for name in requested:
         path = directory / name
+        is_sp = path.suffix.lower() == PE_SP_SUFFIX
         if not path.is_file():
-            raise FileNotFoundError(f"Referenced OPUS file not found: {path}")
+            format_name = "PerkinElmer .sp" if is_sp else "OPUS"
+            raise FileNotFoundError(f"Referenced {format_name} file not found: {path}")
         signature = _file_signature(path)
+        if is_sp:
+            signature["reader"] = "perkinelmer_sp"
         if content_hashes is not None:
             signature["sha256"] = content_hashes[name]
         if require_absorbance:
@@ -134,7 +140,9 @@ def load_opus_spectra_cached(
             axis = validate_wavenumbers(entry["axis"])
             hits += 1
         else:
-            if require_absorbance:
+            if is_sp:
+                values, axis = read_pe_sp(path, require_absorbance=require_absorbance)
+            elif require_absorbance:
                 values, axis = read_opus_spectrum(
                     path, opus_axis_mode=opus_axis_mode, require_absorbance=True,
                 )

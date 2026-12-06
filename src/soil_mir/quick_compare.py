@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Iterable, Mapping
 import numpy as np
 
 from soil_mir.io.opus import validate_wavenumbers
+from soil_mir.io.perkinelmer import PE_SP_SUFFIX
 from soil_mir.io.spectra import csv_scan_counts, source_path
 
 if TYPE_CHECKING:
@@ -139,6 +140,9 @@ def read_scan_weights(directory: str | Path, names: Iterable[str]) -> dict[str, 
             value = csv_counts.get(name)
             result[name] = (_weight(value, "CSV ASS") if value is not None else
                             (1., "CSV ASS unavailable; default 1"))
+            continue
+        if path.suffix.lower() == PE_SP_SUFFIX:
+            result[name] = 1.0, "PerkinElmer ASS unavailable; default 1"
             continue
         try:
             from brukeropusreader import read_file

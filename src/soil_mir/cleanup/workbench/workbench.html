@@ -199,7 +199,7 @@
   <dialog id="new-session-dialog" aria-labelledby="new-session-title">
     <form id="new-session-form">
       <h2 id="new-session-title">New Cleanup session</h2>
-      <p>Choose a reference workbook and its OPUS or CSV spectra. Cleanup saves the new session in a dated folder.</p>
+      <p>Choose a reference workbook and its OPUS, CSV or PerkinElmer .sp spectra. Cleanup saves the new session in a dated folder.</p>
       <p id="new-session-draft" hidden>Creating a new session closes this review. Save a copy first to keep unsaved edits.</p>
       <div class="new-paths">
         <label for="new-workbook">Reference Excel</label>
@@ -207,10 +207,10 @@
           <input id="new-workbook" type="text" required spellcheck="false" autocomplete="off">
           <button type="button" data-browse="workbook" aria-label="Browse for reference Excel">Browse…</button>
         </div>
-        <label for="new-spectra">OPUS / CSV spectra folder</label>
+        <label for="new-spectra">OPUS / CSV / PerkinElmer .sp spectra folder</label>
         <div class="new-path-row">
           <input id="new-spectra" type="text" required spellcheck="false" autocomplete="off">
-          <button type="button" data-browse="spectra" aria-label="Browse for OPUS / CSV spectra folder">Browse…</button>
+          <button type="button" data-browse="spectra" aria-label="Browse for OPUS / CSV / PerkinElmer .sp spectra folder">Browse…</button>
         </div>
         <label for="new-output">Save new session in</label>
         <div class="new-path-row">

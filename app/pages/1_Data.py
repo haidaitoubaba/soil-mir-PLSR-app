@@ -122,7 +122,7 @@ if section == "Input Data":
         try:
             selected = choose_local_path(
                 "directory",
-                prompt="Choose OPUS or CSV spectra folder",
+                prompt="Choose OPUS, CSV or PerkinElmer .sp spectra folder",
             )
         except Exception as exc:
             st.error(str(exc))
@@ -131,7 +131,7 @@ if section == "Input Data":
                 reset_remembered("soil_mir_spectra_input", str(selected))
     with spectra_path_col:
         spectra_text = remember_widget(
-            st, "text_input", "Spectra source folder (OPUS / CSV)",
+            st, "text_input", "Spectra source folder (OPUS / CSV / PerkinElmer .sp)",
             key="soil_mir_spectra_input",
             placeholder="/path/to/data/spectra/Complete",
         ).strip()

@@ -26,20 +26,25 @@ from soil_mir.qc import COMPARISON_METHODS, DECISION_STRATEGIES, Criteria, REGIO
 from soil_mir.preprocessing import NO_SG_METHODS, PREPROCESSING_NAMES
 from soil_mir.services.local_paths import choose_local_path, open_local_folder
 from soil_mir.services.spectral_qc import (
-    evaluate_batch, file_inventory, prepare_batch, preview_spectra, recommended_reviews,
-    report_bytes,
+    cross_instrument_spectra, evaluate_batch, file_inventory, instrument_mean_difference,
+    prepare_batch, preview_spectra, recommended_reviews, report_bytes,
 )
 
+from soil_mir.services.metric_guide import (
+    BAND_COLORS, BAND_COLUMN, RATIO_COLUMN, column_help, guide_markdown,
+)
 from soil_mir.services.qc_manifest import (
-    DECISION_ORDER, apply_review_edits, build_manifest, review_matches_criteria, saved_score_method,
-    decision_export_rows, export_decision_spectra, read_mapping, review_matches_inputs,
-    resolve_expected, resolve_groups,
-    review_history_push, review_history_undo, review_selection, save_manifest, validate_manifest,
+    DECISION_ORDER, apply_review_edits, batch_instruments, build_manifest,
+    decision_export_rows, detect_expected, export_decision_spectra, read_mapping,
+    resolve_expected, resolve_groups, review_history_push, review_history_undo,
+    review_matches_criteria, review_matches_inputs, review_selection, save_manifest,
+    saved_score_method, validate_manifest,
 )
 
 SCORE_COLUMNS = (
     "USDA score (%)", "USDA min score (%)", "USDA-style min similarity (%)",
 )
+DISPLAY_METHODS = ["Raw Spectra"] + [m for m in PREPROCESSING_NAMES if m != "Raw Spectra"]
 
 
 def score_format(frame):
@@ -136,8 +141,102 @@ def review_editor(frame, key, file_table):
             save_review_edits(edited.to_dict("records"), file_table)
 
 
+def metric_guide(cross=False):
+    with st.expander("How to read these metrics"):
+        st.markdown(guide_markdown(criteria, cross=cross))
+
+
+def metric_table(frame, colour=False):
+    """Metric tables with header help; optional ratio-band colouring."""
+    config = {column: st.column_config.Column(help=text) for column in frame.columns
+              if (text := column_help(column))}
+    shown = frame
+    if colour and BAND_COLUMN in frame:
+        def paint(row):
+            fill = BAND_COLORS.get(row[BAND_COLUMN])
+            return [f"background-color: {fill}" if fill and name in (RATIO_COLUMN, BAND_COLUMN)
+                    else "" for name in row.index]
+        shown = frame.style.apply(paint, axis=1)
+    st.dataframe(shown, hide_index=True, column_config=config)
+
+
+INSTRUMENT_COLORS = {"Bruker": "tab:blue", "PerkinElmer": "tab:orange"}
+LINE_STYLES = ("-", "--", ":", "-.")
+
+
+def display_controls(container, prefix: str, disabled: bool = False) -> tuple[str, int, int]:
+    method = remember_widget(
+        container, "selectbox", "Display preprocessing", key=f"{prefix}_method",
+        options=DISPLAY_METHODS, disabled=disabled,
+    )
+    window, poly = 11, 2
+    if method not in NO_SG_METHODS:
+        window_column, poly_column = st.columns(2)
+        window = remember_widget(window_column, "number_input", "SG window (points)",
+                                 key=f"{prefix}_window", min_value=3, value=11, step=2)
+        poly = remember_widget(poly_column, "number_input", "SG polynomial order",
+                               key=f"{prefix}_poly", min_value=1, value=2)
+    return method, window, poly
+
+
+def display_unit(method: str) -> str:
+    if "SNV" in method:
+        return "Normalized signal"
+    if "Deriv" in method:
+        return "Second derivative (per point²)" if "2nd" in method else "Derivative (per point)"
+    return "Absorbance (AU)"
+
+
+def show_cross_instrument_plots(data):
+    """Overlay both instruments' scans of one sample and their mean difference."""
+    samples = sorted(data.cross_instrument)
+    a, b = st.columns(2)
+    sample = remember_widget(a, "selectbox", "Sample scanned on both instruments",
+                             key="qc_cross_sample", options=samples)
+    method, window, poly = display_controls(b, "qc_cross")
+    try:
+        axis, spectra, instruments = cross_instrument_spectra(data, sample, method, window, poly)
+        difference = instrument_mean_difference(spectra, instruments)
+    except ValueError as exc:
+        st.warning(f"Cannot plot {sample}: {exc}")
+        return
+    unit = display_unit(method)
+    fig, ax = plt.subplots()
+    counts = {}
+    for name, values in spectra.items():
+        kind = instruments[name]
+        style = LINE_STYLES[counts.get(kind, 0) % len(LINE_STYLES)]
+        counts[kind] = counts.get(kind, 0) + 1
+        ax.plot(axis, values, color=INSTRUMENT_COLORS[kind], linestyle=style, linewidth=1,
+                label=f"{kind}: {name}")
+    ax.set_title(f"{sample} — Bruker and PerkinElmer scans ({method})")
+    ax.set_xlabel("Wavenumber (cm⁻¹)")
+    ax.set_ylabel(unit)
+    ax.invert_xaxis()
+    ax.legend(fontsize="small")
+    st.pyplot(fig)
+    plt.close(fig)
+    fig, ax = plt.subplots()
+    ax.plot(axis, difference, color="black", linewidth=1)
+    ax.axhline(0, color="grey", linewidth=.8, linestyle="--")
+    ax.set_title(f"{sample} — Bruker mean minus PerkinElmer mean ({method})")
+    ax.set_xlabel("Wavenumber (cm⁻¹)")
+    ax.set_ylabel(f"Difference: {unit}")
+    ax.invert_xaxis()
+    st.pyplot(fig)
+    plt.close(fig)
+    st.caption(
+        f"Both plots use the wavenumber range the two instruments share "
+        f"({axis.min():.0f}–{axis.max():.0f} cm⁻¹). The QC report lists the mean "
+        "difference by region for every sample in the sheet Cross-instrument mean diff. "
+        "Preprocessing changes the display only. The tables use raw absorbance. "
+        "MSC uses the mean of all scans shown."
+    )
+
+
 st.title("Spectral QC")
-st.caption("Standalone OPUS and CSV replicate consistency checks. No reference values required.")
+st.caption("Standalone OPUS, CSV and PerkinElmer .sp replicate consistency checks. "
+           "No reference values required.")
 st.info(
     "Use one measurement batch per folder. A consistency pass is not proof of chemical "
     "accuracy or correct sample identity. Original spectra are never changed."
@@ -169,8 +268,8 @@ if section == "Setup":
     else:
         if not applied_directory(state):
             st.caption(
-                "Use Independent to check an OPUS or CSV folder. Apply inputs in Modeling Data "
-                "to link its spectra source folder."
+                "Use Independent to check an OPUS, CSV or PerkinElmer .sp folder. "
+                "Apply inputs in Modeling Data to link its spectra source folder."
             )
         a, b = st.columns([5, 1], vertical_alignment="bottom")
         if b.button("Browse", key="qc_browse"):
@@ -181,7 +280,8 @@ if section == "Setup":
                     state.rc7_qc_source_mode = "independent"
             except RuntimeError as exc:
                 st.warning(str(exc))
-        directory = remember_widget(a, "text_input", "Spectra source folder (OPUS / CSV)",
+        directory = remember_widget(a, "text_input",
+                                    "Spectra source folder (OPUS / CSV / PerkinElmer .sp)",
                                     key="qc_dir")
         if directory.strip():
             state.rc7_qc_source_mode = "independent"
@@ -236,10 +336,6 @@ if section == "Setup":
     count_mode = remember_widget(b, "selectbox", "Replicate plan", key="qc_count_mode",
                                  options=["Batch default with sample exceptions",
                                           "Planned count unknown"])
-    expected = None
-    if count_mode != "Planned count unknown":
-        expected = remember_widget(b, "number_input", "Expected replicates per sample",
-                                   key="qc_expected", min_value=2, value=3, step=1)
     if pattern == "Custom":
         if ("rc6_value_qc_custom_pattern" in state and "rc6_value_qc_custom_syntax" not in state):
             reset_remembered("qc_custom_syntax", "Advanced regular expression")
@@ -250,7 +346,7 @@ if section == "Setup":
                 st, "text_input", "Filename template", key="qc_filename_template",
                 value="{sample}-{well}-{rep}",
                 help="Examples: {sample}-{well}-{rep} or {sample}XS{rep}. "
-                     "Numeric OPUS and .csv extensions are ignored.",
+                     "Numeric OPUS, .csv and .sp extensions are ignored.",
             )
         else:
             pattern = remember_widget(
@@ -274,7 +370,8 @@ if section == "Setup":
     else:
         lower, upper = None, None
         st.caption(
-            "Uses OPUS absorbance metadata or the measured CSV wavenumber column. "
+            "Uses OPUS absorbance metadata, the PerkinElmer .sp wavenumber range or the measured "
+            "CSV wavenumber column. "
             "Uses the common measured interval across readable, matched scans, without nominal "
             "bounds or extrapolation for pairwise Pearson and regional diagnostics."
         )
@@ -385,7 +482,7 @@ if section == "Setup":
         st.error(str(exc))
         st.stop()
     if not directory.strip():
-        st.info("Choose an OPUS or CSV folder to preview sample grouping.")
+        st.info("Choose an OPUS, CSV or PerkinElmer .sp folder to preview sample grouping.")
         st.stop()
     try:
         directory = str(Path(directory).expanduser().resolve())
@@ -405,13 +502,54 @@ if section == "Setup":
             embedded = {name: embedded[name] for name in names if name in embedded}
         groups, unmatched, detected = resolve_groups(names, pattern, mapping, embedded=embedded)
         scope = hashlib.sha256(repr((directory, inventory, pattern, mapping)).encode()).hexdigest()
+        expected, instrument_expected = None, None
+        if count_mode != "Planned count unknown":
+            guesses = detect_expected(groups)
+            new_scope = state.get("qc_expected_scope") != scope
+            chosen_targets = {}
+            for instrument, guess in sorted(guesses.items(), key=lambda item: item[0] or ""):
+                key = f"qc_expected_{instrument.lower()}" if instrument else "qc_expected"
+                label = "Expected replicates per sample"
+                if instrument:
+                    label += f" — {instrument}"
+                if new_scope:
+                    reset_remembered(key, guess.count)
+                target = remember_widget(
+                    st, "number_input", label, key=key, min_value=2, step=1,
+                )
+                chosen_targets[instrument] = target
+                if guess.consistent:
+                    samples = f"{instrument} samples" if instrument else "samples"
+                    st.caption(f"Most {samples} have {guess.count} scans.")
+                else:
+                    st.caption(f"Suggested target from this folder is {guess.count} scans.")
+                    counts = "; ".join(
+                        f"{count} {'scan' if count == 1 else 'scans'}: "
+                        f"{frequency} {'sample' if frequency == 1 else 'samples'}"
+                        for count, frequency in sorted(guess.counts.items())
+                    )
+                    samples = f"{instrument} samples" if instrument else "Samples"
+                    observations = ("have different numbers of scans" if len(guess.counts) > 1
+                                    else "have fewer than two scans each")
+                    st.info(
+                        f"{samples} {observations} ({counts}). The target is set to {target}. "
+                        "If this batch was planned with different numbers of scans per sample, "
+                        "set Replicate plan to Planned count unknown."
+                    )
+            state.qc_expected_scope = scope
+            if None in chosen_targets:
+                expected = chosen_targets[None]
+            elif chosen_targets:
+                instrument_expected = chosen_targets
         if state.get("qc_override_scope") != scope:
             state.qc_override_scope = scope
             state.qc_sample_overrides = {}
         overrides = state.qc_sample_overrides
-        defaults = resolve_expected(groups, expected, mapping)
+        defaults = resolve_expected(
+            groups, expected, mapping, instrument_expected=instrument_expected,
+        )
         with st.expander("Edit expected replicates by sample"):
-            st.caption("Blank override uses the mapping or batch setting. "
+            st.caption("Blank override uses the mapping or the applicable replicate target. "
                        "The identity table can also include an Expected replicates column.")
             if groups:
                 rows = [{"Sample ID": sample, "Default": defaults[sample],
@@ -426,11 +564,11 @@ if section == "Setup":
                     if st.form_submit_button("Apply sample targets"):
                         updated = {row["Sample ID"]: int(row["Override"])
                                    for row in edits.to_dict("records") if pd.notna(row["Override"])}
-                        resolve_expected(groups, expected, mapping, updated)
+                        resolve_expected(groups, expected, mapping, updated, instrument_expected)
                         state.qc_sample_overrides = updated
                         state.qc_override_revision = state.get("qc_override_revision", 0) + 1
                         st.rerun()
-        targets = resolve_expected(groups, expected, mapping, overrides)
+        targets = resolve_expected(groups, expected, mapping, overrides, instrument_expected)
         preview, details = [], []
         for sample, scans in groups.items():
             target = targets[sample]
@@ -469,7 +607,7 @@ if section == "Setup":
         invalidate_source(st.session_state, "Input files have changed.")
     config = (directory, inventory, pattern, batch_label, expected, lower, upper,
               exclude_co2, regions, mapping, range_mode, overrides, laboratory,
-              criteria.usda_algorithm)
+              criteria.usda_algorithm, instrument_expected)
     st.session_state.rc6_qc_setup = (config, criteria, output)
     if st.button("Run QC", type="primary", disabled=not groups):
         progress = st.progress(0., text="Reading spectra")
@@ -480,7 +618,7 @@ if section == "Setup":
                 cache_root=Path.home() / ".soil_mir_app" / "qc_cache",
                 progress=lambda fraction, message: progress.progress(fraction, text=message),
                 mapping=mapping, range_mode=range_mode, expected_overrides=overrides,
-                laboratory=laboratory,
+                laboratory=laboratory, instrument_expected=instrument_expected,
             )
             if data.inventory != inventory or file_inventory(directory, laboratory) != inventory:
                 raise ValueError("Input files changed during QC. Run QC again.")
@@ -491,6 +629,7 @@ if section == "Setup":
             st.session_state.qc_review_history = []
             st.session_state.qc_review_revision = st.session_state.get("qc_review_revision", 0) + 1
             st.session_state.pop("qc_frozen", None)
+            reset_remembered("qc_calibration_instrument", None)
             st.session_state.qc_review_criteria = criteria
             progress.progress(1., text="QC complete")
             request_section("qc", "Overview")
@@ -523,7 +662,7 @@ else:
         st.info("Complete Setup and run QC first.")
         st.stop()
     config, criteria, output = context
-    directory, inventory, _, batch_label, expected, *_ = config
+    directory, inventory, _, batch_label, *_ = config
     try:
         if canonical_directory(directory) != canonical_directory(current_directory):
             invalidate_source(state, "The spectral source changed.")
@@ -598,7 +737,13 @@ if section == "Setup":
 if not output and section == "Calibration":
     st.warning("Choose a QC output directory in Setup.")
     st.stop()
-plan_label = (f"Batch target {expected}" if expected is not None else "Planned count unknown")
+if data.instrument_expected:
+    plan_label = "Targets " + " · ".join(
+        f"{instrument} {count}" for instrument, count in sorted(data.instrument_expected.items())
+    )
+else:
+    plan_label = (f"Batch target {data.expected}" if data.expected is not None
+                  else "Planned count unknown")
 if data.expected_overrides:
     plan_label += f" · {len(data.expected_overrides)} sample-specific targets"
 source_name = batch_label or data.laboratory or Path(directory).name
@@ -640,6 +785,17 @@ if section == "Overview":
                 "The common interval is used for pairwise diagnostics. See the sample inspector "
                 "for the points and range used by Quick Compare."
             )
+    metadata_warnings = tables.get("Spectrum metadata warnings")
+    if metadata_warnings is not None:
+        flagged = metadata_warnings["File Name"].nunique()
+        st.warning(
+            f"{flagged} PerkinElmer .sp {'scan needs' if flagged == 1 else 'scans need'} a check: "
+            "the sample name stored in the file, the atmospheric correction or the wavenumber "
+            "spacing differs. "
+            "QC results are not changed by these checks."
+        )
+        with st.expander("PerkinElmer file checks"):
+            st.dataframe(metadata_warnings, hide_index=True)
     if int(overview["Evaluable samples"]) == 0:
         st.metric("Sample pass rate", "N/A")
         st.warning(
@@ -680,6 +836,7 @@ elif section == "Diagnostics":
     st.caption(f"USDA uses {criteria.reference_mode} as reference and accepts scores ≥ "
                f"{criteria.similarity:g}%. Pearson requires every pair to score > "
                f"{criteria.similarity:g}%. This comparison uses similarity alone.")
+    metric_guide()
     sensitivity = tables["Threshold Sensitivity"]
     current = sensitivity.loc[sensitivity["Threshold (%)"] == criteria.similarity].iloc[0]
     n = int(current["Comparable samples"])
@@ -740,6 +897,22 @@ elif section == "Diagnostics":
                 ax.set_ylabel("Samples")
                 col.pyplot(fig)
                 plt.close(fig)
+        cross_summary = tables.get("Cross-instrument summary")
+        if cross_summary is not None:
+            st.subheader("Cross-instrument comparison")
+            st.caption(
+                "Samples scanned on both Bruker (OPUS .0) and PerkinElmer (.sp). Each sample's "
+                "scans are compared on their common wavenumber range. The ratio divides the "
+                "cross-instrument difference by the replicate difference on the same range. "
+                "These values are for comparison only and do not affect pass/fail results."
+            )
+            metric_guide(cross=True)
+            colour = remember_widget(st, "toggle", "Colour ratio bands", key="qc_cross_colour",
+                                     value=True)
+            metric_table(cross_summary, colour)
+            with st.expander("Cross-instrument and replicate pairs"):
+                metric_table(tables["Cross-instrument QC"], colour)
+            show_cross_instrument_plots(data)
         st.subheader("Sample inspector")
         sample = remember_widget(st, "selectbox", "Sample ID", key="qc_sample",
                                  options=summary["Sample ID"].tolist())
@@ -762,7 +935,7 @@ elif section == "Diagnostics":
                     columns={"Reference comparison": "Pair includes replicate 1",
                              "Similarity (%)": "All-pairwise Pearson (%)"}
                 )
-                st.dataframe(shown_pairs, hide_index=True)
+                metric_table(shown_pairs)
         regional_frame = tables["Regional QC"]
         if not regional_frame.empty:
             with st.expander("Regional QC"):
@@ -776,31 +949,16 @@ elif section == "Diagnostics":
             "QC classification uses raw absorbance. Display derivatives are per spectral point. "
             "The MSC preview uses the mean of all aligned replicates of the selected sample."
         )
-        method = remember_widget(
-            st, "selectbox", "Display preprocessing", key="qc_preview_method",
-            options=["Raw Spectra"] + [m for m in PREPROCESSING_NAMES if m != "Raw Spectra"],
-            disabled=sample not in data.aligned,
+        method, window, poly = display_controls(
+            st, "qc_preview", disabled=sample not in data.aligned
         )
-        window, poly = 11, 2
-        if method not in NO_SG_METHODS:
-            a, b = st.columns(2)
-            window = remember_widget(a, "number_input", "SG window (points)",
-                                     key="qc_preview_window", min_value=3, value=11, step=2)
-            poly = remember_widget(b, "number_input", "SG polynomial order",
-                                   key="qc_preview_poly", min_value=1, value=2)
         plot_axis, processed = None, {}
         if sample in data.aligned:
             try:
                 plot_axis, processed = preview_spectra(data, sample, method, window, poly)
             except ValueError as exc:
                 st.warning(f"Cannot preview {method}: {exc}")
-        if "SNV" in method:
-            unit = "Normalized signal"
-        elif "Deriv" in method:
-            unit = ("Derivative (per point)" if "2nd" not in method
-                    else "Second derivative (per point²)")
-        else:
-            unit = "Absorbance (AU)"
+        unit = display_unit(method)
         fig, ax = plt.subplots()
         for i, name in enumerate(filenames):
             if name not in visible:
@@ -1074,7 +1232,7 @@ elif section == "Export":
             folder.mkdir(parents=True, exist_ok=True)
             path = folder / f"Spectral_QC_Report_{timestamp}.xlsx"
             with path.open("xb") as stream:
-                stream.write(report_bytes(tables))
+                stream.write(report_bytes(tables, criteria))
             st.success(f"Saved {path}")
             st.session_state.qc_saved_folder = str(folder)
         except (OSError, ValueError) as exc:
@@ -1135,7 +1293,7 @@ elif section == "Export":
             folder.mkdir(parents=True, exist_ok=False)
             payload = build_manifest(data, criteria, tables, st.session_state.qc_reviews)
             save_manifest(folder / "QC_Manifest.json", payload)
-            (folder / "Spectral_QC_Report.xlsx").write_bytes(report_bytes(tables))
+            (folder / "Spectral_QC_Report.xlsx").write_bytes(report_bytes(tables, criteria))
             st.session_state.qc_saved_folder = str(folder)
             st.success(f"Review saved in {folder}")
         except Exception as exc:
@@ -1201,24 +1359,41 @@ elif section == "Calibration":
     st.caption(f"This selection uses {active_method} with threshold {operator} "
                f"{criteria.similarity:g}%. The manifest records the rule and review decisions.")
     st.divider()
+    instruments = batch_instruments(data)
+    instrument = None
+    if instruments:
+        instrument = remember_widget(
+            st, "radio", "Instrument for calibration", key="qc_calibration_instrument",
+            options=instruments, index=None, horizontal=True,
+        )
+        st.caption("This folder holds scans from more than one instrument. Calibration uses one "
+                   "instrument; the other instrument's scans are not included.")
+        if instrument is None:
+            st.info("Choose the instrument for calibration.")
     min_retained = remember_widget(st, "number_input", "Minimum retained scans per sample",
                                    key="qc_min_retained", min_value=2, value=2)
     allow_single = remember_widget(
         st, "checkbox", "Allow explicitly reviewed single-scan exceptions", key="qc_allow_single"
     )
     frozen_options = (min_retained, allow_single)
+    if instruments:
+        frozen_options += (instrument,)
     if (st.session_state.get("qc_frozen") and
             st.session_state.get("rc6_qc_frozen_options") != frozen_options):
         st.session_state.pop("qc_frozen", None)
-        st.info("Calibration retention settings changed; freeze the selection again.")
+        settings = "Calibration settings" if instruments else "Calibration retention settings"
+        st.info(f"{settings} changed; freeze the selection again.")
     try:
         _, selection_preview = review_selection(
             data, tables, st.session_state.qc_reviews, min_retained=min_retained,
+            instrument=instrument,
         )
+        omitted = len(selection_preview.get("not_included", []))
+        omitted_count = f"; not included (other instrument): {omitted}" if omitted else ""
         st.write(
             f"Retained: {len(selection_preview['retained'])}; "
             f"excluded: {len(selection_preview['excluded'])}; "
-            f"pending: {len(selection_preview['pending'])}"
+            f"pending: {len(selection_preview['pending'])}{omitted_count}"
         )
         with st.expander("Retained scans by sample"):
             st.dataframe(pd.DataFrame(list(selection_preview["retained_counts"].items()),
@@ -1228,18 +1403,19 @@ elif section == "Calibration":
     confirmed = st.checkbox(
         "Confirm suggested Keep for passing groups and all recorded manual decisions",
         key=f"qc_freeze_confirm_{st.session_state.get('qc_review_revision', 0)}"
-            f"_{min_retained}_{allow_single}",
+            f"_{min_retained}_{allow_single}" + (f"_{instrument}" if instruments else ""),
     )
-    if st.button("Freeze reviewed spectra for calibration", disabled=not confirmed):
+    if st.button("Freeze reviewed spectra for calibration",
+                 disabled=not confirmed or (bool(instruments) and instrument is None)):
         try:
             payload = build_manifest(
                 data, criteria, tables, st.session_state.qc_reviews, freeze=True,
-                min_retained=min_retained, allow_single=allow_single,
+                min_retained=min_retained, allow_single=allow_single, instrument=instrument,
             )
             folder = Path(output).expanduser() / f"QC_Frozen_{timestamp}"
             folder.mkdir(parents=True, exist_ok=False)
             path = save_manifest(folder / "QC_Manifest.json", payload)
-            (folder / "Spectral_QC_Report.xlsx").write_bytes(report_bytes(tables))
+            (folder / "Spectral_QC_Report.xlsx").write_bytes(report_bytes(tables, criteria))
             selection = payload["selection"]
             pd.DataFrame([
                 {"File Name": name, "Sample": payload["groups"][name]["sample"]}

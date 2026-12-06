@@ -73,6 +73,18 @@ class CalibrationDataset:
     ks_axis_mode: str | None = None
 
 
+def source_format(names) -> str:
+    """Name the spectral file format behind a model; opus_axis_mode applies to OPUS only."""
+    formats = set()
+    for name in names:
+        suffix = Path(str(name).partition("::")[0]).suffix.lower()
+        formats.add("perkinelmer_sp" if suffix == ".sp" else "csv" if suffix == ".csv"
+                    else "bruker_opus")
+    if not formats:
+        return "unknown"
+    return formats.pop() if len(formats) == 1 else "mixed"
+
+
 def _normalise_group_labels(
     frame: pd.DataFrame,
     columns: ColumnConfig,
@@ -503,6 +515,7 @@ def run_validation_analysis(
         progress_callback=progress_callback,
         cancel_event=cancel_event,
     )
+    result["final_model"]["source_format"] = source_format(dataset.scan_names)
     result.update(
         {
             "property": dataset.property_name,
@@ -641,6 +654,7 @@ def refit_final_model_only(
         artifact_role="final_only_refit",
         outer_validation_rerun=False,
         refit_saved_rank=final_model.get("selected_rank"),
+        source_format=source_format(dataset.scan_names),
     )
     return {
         "property": dataset.property_name,

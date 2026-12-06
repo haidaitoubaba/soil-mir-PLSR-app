@@ -33,7 +33,7 @@ from soil_mir.services.prediction import (
 
 st.title("Predict")
 st.caption(
-    "Apply a saved final model to external OPUS or CSV spectra."
+    "Apply a saved final model to external OPUS, CSV or PerkinElmer .sp spectra."
 )
 
 
@@ -251,7 +251,8 @@ if model_path:
 
 if section == "Input Data":
     spectra_dir = path_widget(
-        "External spectra source folder (OPUS / CSV)", "soil_mir_predict_spectra_input",
+        "External spectra source folder (OPUS / CSV / PerkinElmer .sp)",
+        "soil_mir_predict_spectra_input",
         kind="directory", prompt="Choose external spectra folder",
         placeholder="/path/to/external/spectra",
     )

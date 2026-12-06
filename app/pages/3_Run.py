@@ -723,7 +723,7 @@ if section == "Preflight":
                         st.write(
                             "Shared-grid alignment trimmed "
                             f"{dataset.endpoint_trimmed_points} "
-                            "endpoint point(s) from the modal OPUS grid; "
+                            "endpoint point(s) from the most common spectral grid; "
                             "no extrapolation was used."
                         )
                     if (

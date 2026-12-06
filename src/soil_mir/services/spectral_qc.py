@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from io import BytesIO
 from itertools import combinations
 from pathlib import Path
+import re
 
 import numpy as np
 import pandas as pd
@@ -16,8 +17,12 @@ from soil_mir.io.spectra import csv_identities, load_spectra_cached, read_spectr
 from soil_mir.io.opus import resample_spectrum, validate_wavenumbers
 from soil_mir.quick_compare import REPLICATE_1, SAMPLE_AVERAGE, read_scan_weights, score_group
 from soil_mir.preprocessing import fit_transform_preprocessor
+from soil_mir.services.metric_guide import (
+    BAND_COLUMN, BAND_EXCEL_FILLS, RATIO_COLUMN, guide_table, ratio_band,
+)
 from soil_mir.services.qc_manifest import (
-    decision_source, digest_file, resolve_expected, resolve_groups,
+    BRUKER, PERKINELMER, decision_source, digest_file, group_instrument, resolve_expected,
+    resolve_groups, scan_instrument,
 )
 from soil_mir.qc import (
     QUICK_COMPARE_VERSION, REGIONS, align_group, classify_advanced, classify_pair,
@@ -66,21 +71,28 @@ class Batch:
     laboratory: str | None = None
     raw_errors: dict = field(default_factory=dict)
     quick_groups: dict = field(default_factory=dict)
+    # Physical sample -> (pair entries, error, (grid, aligned spectra)) for Bruker and
+    # PerkinElmer scans of one sample.
+    cross_instrument: dict = field(default_factory=dict)
+    # PerkinElmer .sp file -> metadata read from the file, for QC warnings only.
+    sp_metadata: dict = field(default_factory=dict)
+    instrument_expected: dict | None = None
 
     def expected_for(self, sample):
-        return (self.expected_overrides or {}).get(sample, self.expected)
+        fallback = (self.instrument_expected or {}).get(group_instrument(sample), self.expected)
+        return (self.expected_overrides or {}).get(sample, fallback)
 
 
 def prepare_batch(
     directory, *, pattern="Auto", batch_label="", expected=3,
     lower=600., upper=4000., exclude_co2=False, regions=REGIONS,
     cache_root=None, progress=None, mapping=None, range_mode="auto", expected_overrides=None,
-    laboratory=None,
+    laboratory=None, instrument_expected=None,
 ):
     directory = str(Path(directory).expanduser().resolve())
     inventory = file_inventory(directory, laboratory)
     if not inventory:
-        raise ValueError("No OPUS or CSV spectra were found for this source.")
+        raise ValueError("No OPUS, CSV or PerkinElmer .sp spectra were found for this source.")
     names = [name for name, _, _ in inventory]
     content_hashes = source_hashes(directory, names, digest_file)
     embedded = csv_identities(directory, names)
@@ -96,7 +108,8 @@ def prepare_batch(
     elif (lower is None or upper is None
           or not np.isfinite([lower, upper]).all() or lower >= upper):
         raise ValueError("QC spectral minimum must be below maximum.")
-    plans = resolve_expected(groups, expected, mapping, expected_overrides)
+    plans = resolve_expected(groups, expected, mapping, expected_overrides, instrument_expected)
+    instrument_targets = instrument_expected or {}
     raw, errors, aligned, pair_data = {}, {}, {}, {}
     if progress:
         progress(0., "Reading spectra")
@@ -192,6 +205,11 @@ def prepare_batch(
         pair_data[sample] = (entries, group_error)
         if progress:
             progress(i / count, f"Comparing sample {i}/{count}")
+    cross_instrument = _cross_instrument(
+        groups, raw, raw_errors, effective_lower if native_bounds else None,
+        effective_upper if native_bounds else None, exclude_co2, regions,
+    )
+    sp_metadata = _sp_metadata(directory, names)
     if file_inventory(directory, laboratory) != inventory:
         raise ValueError("Files changed during QC. Please rerun.")
     return Batch(
@@ -204,9 +222,330 @@ def prepare_batch(
         min((v[0] for v in native_bounds.values()), default=None),
         max((v[1] for v in native_bounds.values()), default=None),
         expected_overrides={sample: count for sample, count in plans.items()
-                            if count != expected or sample in (expected_overrides or {})},
+                            if count != instrument_targets.get(group_instrument(sample), expected)
+                            or sample in (expected_overrides or {})},
         laboratory=laboratory, raw_errors=raw_errors,
+        cross_instrument=cross_instrument, sp_metadata=sp_metadata,
+        instrument_expected=instrument_expected,
     )
+
+
+_INSTRUMENT_ORDER = {BRUKER: 0, PERKINELMER: 1}
+
+
+def _cross_instrument(groups, raw, invalid, lower, upper, exclude_co2, regions):
+    """Compare Bruker and PerkinElmer scans of one physical sample on one shared grid.
+
+    Replicate pairs of each instrument are recomputed on the same grid, so the
+    cross-instrument difference and the replicate difference describe the same range.
+    These are numbers only; they never enter pass/fail decisions.
+    """
+    samples = {}
+    for scans in groups.values():
+        for scan in scans:
+            instrument = scan_instrument(scan.filename)
+            if instrument in _INSTRUMENT_ORDER:
+                samples.setdefault(scan.sample, {}).setdefault(instrument, []).append(scan)
+    result = {}
+    for sample, parts in samples.items():
+        if len(parts) < 2:
+            continue
+        scans = sorted((scan for members in parts.values() for scan in members),
+                       key=lambda s: (_INSTRUMENT_ORDER[scan_instrument(s.filename)], s.filename))
+        usable = {s.filename: raw[s.filename] for s in scans
+                  if s.filename in raw and s.filename not in invalid}
+        grid, aligned, error = None, {}, ""
+        if usable:
+            # Mixed instruments use their common coverage within the batch QC range.
+            low = max(float(np.min(axis)) for _, axis in usable.values())
+            high = min(float(np.max(axis)) for _, axis in usable.values())
+            if lower is not None and upper is not None:
+                low, high = max(low, lower), min(high, upper)
+            try:
+                grid, aligned = align_group(usable, low, high)
+            except ValueError as exc:
+                error = str(exc)
+        entries = []
+        for a, b in combinations(scans, 2):
+            metrics, reason = None, error
+            if a.filename in invalid or b.filename in invalid:
+                reason = "; ".join(dict.fromkeys(
+                    invalid[n] for n in (a.filename, b.filename) if n in invalid
+                ))
+            elif a.filename in aligned and b.filename in aligned:
+                try:
+                    metrics = pair_metrics(aligned[a.filename], aligned[b.filename], grid,
+                                           exclude_co2=exclude_co2, regions=regions)
+                except ValueError as exc:
+                    reason = str(exc)
+            else:
+                reason = reason or "Spectrum unavailable"
+            entries.append((a, b, metrics, reason, grid))
+        result[sample] = (entries, error, (grid, aligned))
+    return result
+
+
+def cross_instrument_spectra(batch, sample, method="Raw Spectra", window=11, polyorder=2):
+    """Both instruments' scans of one sample on their shared grid, for display only.
+
+    Accepts every display preprocessing option. MSC uses the mean of the displayed
+    scans from both instruments.
+
+    Returns a descending axis, spectra by file (Bruker first) and each file's instrument.
+    """
+    _, error, (grid, aligned) = batch.cross_instrument[sample]
+    if grid is None or not aligned:
+        raise ValueError(error or "No scans could be aligned on a shared grid.")
+    names = sorted(aligned, key=lambda n: (_INSTRUMENT_ORDER[scan_instrument(n)], n))
+    axis, spectra = _display_transform(grid, names, aligned, method, window, polyorder)
+    return axis, spectra, {name: scan_instrument(name) for name in names}
+
+
+def instrument_mean_difference(spectra, instruments):
+    """Mean Bruker spectrum minus mean PerkinElmer spectrum on a shared grid."""
+    groups = {kind: [values for name, values in spectra.items() if instruments[name] == kind]
+              for kind in (BRUKER, PERKINELMER)}
+    if not all(groups.values()):
+        raise ValueError("Both instruments need at least one spectrum.")
+    return np.mean(groups[BRUKER], axis=0) - np.mean(groups[PERKINELMER], axis=0)
+
+
+def _sp_metadata(directory, names):
+    names = [name for name in names if scan_instrument(name) == PERKINELMER]
+    if not names:
+        return {}
+    from soil_mir.io.perkinelmer import read_pe_sp_metadata
+
+    metadata = {}
+    for name in names:
+        try:
+            metadata[name] = read_pe_sp_metadata(Path(directory) / name)
+        except (OSError, ValueError):
+            continue  # The read error is already reported for this scan.
+    return metadata
+
+
+def _label_tokens(text):
+    return re.findall(r"[0-9a-z]+", text.casefold())
+
+
+def _internal_name_matches(internal, sample, filename):
+    """True when the name stored in the file still names the sample in the file name.
+
+    Each token of the sample ID must start the corresponding stored token, so the
+    stored "nsda-1030a" (replicate letter) matches NSDA-1030 but "nsda-1031a" does not.
+    """
+    stored = _label_tokens(internal)
+    if stored == _label_tokens(Path(filename).stem):
+        return True
+    expected = _label_tokens(sample)
+    if not expected or len(stored) < len(expected):
+        return False
+    for want, have in zip(expected, stored):
+        rest = have[len(want):]
+        if not have.startswith(want) or (want[-1].isdigit() and rest[:1].isdigit()):
+            return False
+    return True
+
+
+def _metadata_warnings(batch):
+    """PerkinElmer metadata checks; empty unless the batch holds .sp scans with an issue."""
+    if not batch.sp_metadata:
+        return []
+    samples = {scan.filename: scan.sample for scans in batch.groups.values() for scan in scans}
+    rows = []
+    for name, meta in sorted(batch.sp_metadata.items()):
+        if (name in samples and meta.sample_name
+                and not _internal_name_matches(meta.sample_name, samples[name], name)):
+            rows.append({
+                "File Name": name, "Sample ID": samples[name],
+                "Warning": "Sample name in file differs from file name",
+                "Detail": f"The file stores the sample name {meta.sample_name!r}.",
+            })
+    corrected = {name: meta.atmospheric_correction for name, meta in batch.sp_metadata.items()
+                 if meta.atmospheric_correction is not None}
+    if len(set(corrected.values())) > 1:
+        without = sorted(name for name, value in corrected.items() if not value)
+        for name in without:
+            rows.append({
+                "File Name": name, "Sample ID": samples.get(name, ""),
+                "Warning": "Atmospheric correction differs within the batch",
+                "Detail": (f"{len(corrected) - len(without)} PerkinElmer scans have "
+                           f"atmospheric correction; {len(without)} do not, including this one."),
+            })
+    spacings = {}
+    for name in batch.sp_metadata:
+        if name in batch.raw:
+            axis = np.asarray(batch.raw[name][1], dtype=float)
+            spacings[name] = round(float(np.median(np.abs(np.diff(axis)))), 6)
+    common = Counter(spacings.values()).most_common(1)
+    if len(set(spacings.values())) > 1:
+        for name, step in sorted(spacings.items()):
+            if step != common[0][0]:
+                rows.append({
+                    "File Name": name, "Sample ID": samples.get(name, ""),
+                    "Warning": "Wavenumber spacing differs within the batch",
+                    "Detail": (f"Spacing {step:g} cm⁻¹; most PerkinElmer scans use "
+                               f"{common[0][0]:g} cm⁻¹."),
+                })
+    return rows
+
+
+# Fewest shared grid points for a regional value in the cross-instrument tables.
+CROSS_REGION_MIN_POINTS = 10
+
+
+def _cross_regions(batch):
+    """QC regions clipped to the range every cross-instrument sample shares.
+
+    Returns (region, used bounds or None, label). Labels show the range actually used,
+    so every row of a table shares one set of columns. A region with no shared range
+    keeps its nominal label and stays empty.
+    """
+    grids = [grid for _, _, (grid, _) in batch.cross_instrument.values() if grid is not None]
+    low_all = max((float(g.min()) for g in grids), default=None)
+    high_all = min((float(g.max()) for g in grids), default=None)
+    regions = []
+    for low, high in batch.regions:
+        used = None
+        if grids and max(low, low_all) < min(high, high_all):
+            used = (max(low, low_all), min(high, high_all))
+        shown = used or (low, high)
+        regions.append(((low, high), used, f"{shown[0]:.0f}–{shown[1]:.0f} cm⁻¹"))
+    return regions
+
+
+def _region_mask(grid, used):
+    if grid is None or used is None:
+        return None
+    mask = (grid >= used[0]) & (grid <= used[1])
+    return mask if mask.sum() >= CROSS_REGION_MIN_POINTS else None
+
+
+def _cross_instrument_tables(batch):
+    pair_rows, summary_rows = [], []
+    regions = _cross_regions(batch)
+    for sample, (entries, error, (_, aligned)) in sorted(batch.cross_instrument.items()):
+        within = {BRUKER: [], PERKINELMER: []}
+        cross = []
+        for a, b, m, reason, grid in entries:
+            first, second = scan_instrument(a.filename), scan_instrument(b.filename)
+            kind = "Cross-instrument" if first != second else f"{first} replicate"
+            row = {
+                "Sample ID": sample, "Comparison": kind,
+                "Instrument A": first, "File A": a.filename,
+                "Instrument B": second, "File B": b.filename,
+                RATIO_COLUMN: None, BAND_COLUMN: None,
+                "Pearson r (%)": m["r"] * 100 if m else None,
+                "RMSE (AU)": m["rmse"] if m else None,
+                "NRMSE (%)": m["nrmse"] if m else None,
+                "SAM (degrees)": m["sam"] if m else None,
+                "Mean difference (AU)": m["mean_difference"] if m else None,
+                "Points": m["points"] if m else None,
+                "Aligned minimum": float(grid.min()) if grid is not None else None,
+                "Aligned maximum": float(grid.max()) if grid is not None else None,
+                "Aligned spacing": float(np.median(np.diff(grid))) if grid is not None else None,
+            }
+            skipped = []
+            for _, used, label in regions:
+                mask = _region_mask(grid, used)
+                value = None
+                if m and mask is not None:
+                    delta = aligned[a.filename][mask] - aligned[b.filename][mask]
+                    value = float(np.sqrt(np.mean(delta ** 2)))
+                elif m:
+                    skipped.append(label)
+                row[f"RMSE {label} (AU)"] = value
+            if skipped:
+                reason = "; ".join(filter(None, [reason, (
+                    f"Regional RMSE {', '.join(skipped)} not computed: fewer than "
+                    f"{CROSS_REGION_MIN_POINTS} points of it lie in the compared range "
+                    f"{grid.min():.0f}–{grid.max():.0f} cm⁻¹"
+                )]))
+            row["Reason"] = reason
+            pair_rows.append(row)
+            if m is not None:
+                (cross if first != second else within[first]).append(m)
+
+        def median(metrics, key, scale=1.):
+            return float(np.median([m[key] for m in metrics])) * scale if metrics else None
+
+        replicate = within[BRUKER] + within[PERKINELMER]
+        cross_nrmse, rep_nrmse = median(cross, "nrmse"), median(replicate, "nrmse")
+        cross_sam, rep_sam = median(cross, "sam"), median(replicate, "sam")
+        names = {scan.filename for a, b, *_ in entries for scan in (a, b)}
+        summary_rows.append({
+            "Sample ID": sample,
+            "Bruker scans": sum(scan_instrument(n) == BRUKER for n in names),
+            "PerkinElmer scans": sum(scan_instrument(n) == PERKINELMER for n in names),
+            "Cross-instrument pairs": len(cross),
+            RATIO_COLUMN: None, BAND_COLUMN: None, "Replicate basis": None,
+            "Median cross-instrument Pearson r (%)": median(cross, "r", 100),
+            "Median cross-instrument NRMSE (%)": cross_nrmse,
+            "Median cross-instrument SAM (degrees)": cross_sam,
+            "Median Bruker replicate NRMSE (%)": median(within[BRUKER], "nrmse"),
+            "Median PerkinElmer replicate NRMSE (%)": median(within[PERKINELMER], "nrmse"),
+            "Median replicate NRMSE (%)": rep_nrmse,
+            "Median replicate SAM (degrees)": rep_sam,
+            "Cross ÷ replicate SAM": cross_sam / rep_sam
+            if cross_sam is not None and rep_sam else None,
+            "Aligned minimum": next((float(g.min()) for *_, g in entries if g is not None), None),
+            "Aligned maximum": next((float(g.max()) for *_, g in entries if g is not None), None),
+            "Reason": error,
+        })
+    _add_cross_ratios(pair_rows, summary_rows)
+    return pair_rows, summary_rows
+
+
+def _add_cross_ratios(pair_rows, summary_rows):
+    """Cross ÷ replicate NRMSE; samples without replicate pairs use the batch median."""
+    replicate = [row["NRMSE (%)"] for row in pair_rows
+                 if row["Comparison"] != "Cross-instrument" and row["NRMSE (%)"] is not None]
+    batch_median = float(np.median(replicate)) if replicate else None
+    denominators = {}
+    for row in summary_rows:
+        own = row["Median replicate NRMSE (%)"]
+        basis, denominator = ("This sample", own) if own else ("Batch median", batch_median)
+        if not denominator:
+            basis, denominator = "None available", None
+        denominators[row["Sample ID"]] = denominator
+        cross = row["Median cross-instrument NRMSE (%)"]
+        ratio = cross / denominator if cross is not None and denominator else None
+        row.update({RATIO_COLUMN: ratio, BAND_COLUMN: ratio_band(ratio),
+                    "Replicate basis": basis})
+    for row in pair_rows:
+        denominator = denominators.get(row["Sample ID"])
+        if row["Comparison"] == "Cross-instrument" and row["NRMSE (%)"] is not None \
+                and denominator:
+            ratio = row["NRMSE (%)"] / denominator
+            row.update({RATIO_COLUMN: ratio, BAND_COLUMN: ratio_band(ratio)})
+
+
+def _cross_instrument_mean_differences(batch):
+    """Regional mean of (Bruker mean − PerkinElmer mean) raw absorbance per sample."""
+    rows = []
+    regions = [used for _, used, _ in _cross_regions(batch) if used is not None]
+    for sample in sorted(batch.cross_instrument):
+        try:
+            axis, spectra, instruments = cross_instrument_spectra(batch, sample)
+            difference = instrument_mean_difference(spectra, instruments)
+        except ValueError:
+            continue
+        for low, high in ((float(axis.min()), float(axis.max())), *regions):
+            mask = _region_mask(axis, (low, high))
+            if mask is None:
+                continue
+            values = difference[mask]
+            rows.append({
+                "Sample ID": sample, "Lower": low, "Upper": high,
+                "Bruker scans": sum(k == BRUKER for k in instruments.values()),
+                "PerkinElmer scans": sum(k == PERKINELMER for k in instruments.values()),
+                "Mean difference (AU)": float(values.mean()),
+                "RMS difference (AU)": float(np.sqrt(np.mean(values ** 2))),
+                "Largest absolute difference (AU)": float(np.max(np.abs(values))),
+                "Points": int(mask.sum()),
+            })
+    return rows
 
 
 def _extreme(metrics, key, function, multiplier=1.):
@@ -217,7 +556,10 @@ def _extreme(metrics, key, function, multiplier=1.):
 def preview_spectra(batch, sample, method="Raw Spectra", window=11, polyorder=2):
     """Visual-only transforms; MSC reference uses all aligned scans, not visible subset."""
     axis, spectra = batch.aligned[sample]
-    names = list(spectra)
+    return _display_transform(axis, list(spectra), spectra, method, window, polyorder)
+
+
+def _display_transform(axis, names, spectra, method, window, polyorder):
     # Match the modeling convention: high-to-low wavenumber, derivative per point.
     axis = axis[::-1]
     matrix = np.stack([spectra[name][::-1] for name in names])
@@ -803,6 +1145,8 @@ def evaluate_batch(batch, criteria, decisions=None):
     settings = {
         "Directory": batch.directory, "Batch": batch.batch_label, "Pattern": batch.pattern,
         "Expected replicates": batch.expected, "Lower": batch.lower, "Upper": batch.upper,
+        **{f"Expected replicates — {instrument}": count
+           for instrument, count in sorted((batch.instrument_expected or {}).items())},
         "Sample plans": "Unknown plans use observed scans for pair counts; "
                         "planned completeness stays unknown.",
         "Pass rate denominator": "All identified samples; evaluable rate excludes Incomplete",
@@ -826,7 +1170,7 @@ def evaluate_batch(batch, criteria, decisions=None):
         "Absorbance block": "AB only",
         "Timestamp UTC": datetime.now(timezone.utc).isoformat(),
     }
-    return {
+    tables = {
         "Overview": pd.DataFrame(list(overview.items()), columns=["Metric", "Value"]),
         "Sample QC": sample_frame, "Pairwise QC": pair_frame,
         "Regional QC": pd.DataFrame(regional), "File QC": file_frame,
@@ -845,10 +1189,29 @@ def evaluate_batch(batch, criteria, decisions=None):
         "Settings": pd.DataFrame(list(settings.items()), columns=["Field", "Value"]),
         "Threshold diagnostics": pd.DataFrame(diagnostics),
     }
+    # Added only when the batch has the data, so other batches keep the same report.
+    if batch.cross_instrument:
+        pair_rows, summary_rows = _cross_instrument_tables(batch)
+        tables["Cross-instrument summary"] = pd.DataFrame(summary_rows)
+        tables["Cross-instrument QC"] = pd.DataFrame(pair_rows)
+        tables["Cross-instrument mean diff"] = pd.DataFrame(
+            _cross_instrument_mean_differences(batch), columns=[
+                "Sample ID", "Lower", "Upper", "Bruker scans", "PerkinElmer scans",
+                "Mean difference (AU)", "RMS difference (AU)",
+                "Largest absolute difference (AU)", "Points",
+            ])
+    warnings = _metadata_warnings(batch)
+    if warnings:
+        tables["Spectrum metadata warnings"] = pd.DataFrame(
+            warnings, columns=["File Name", "Sample ID", "Warning", "Detail"])
+    return tables
 
 
-def report_bytes(tables):
+def report_bytes(tables, criteria=None):
+    """Excel QC report; with criteria it also explains the metrics in "How to read"."""
     buffer = BytesIO()
+    if criteria is not None:
+        tables = {**tables, "How to read": guide_table(criteria)}
     with pd.ExcelWriter(buffer, engine="openpyxl") as writer:
         for name, frame in tables.items():
             if len(frame) > 1_048_575:
@@ -862,4 +1225,17 @@ def report_bytes(tables):
                 for cell in row:
                     if cell.data_type == "f":
                         cell.data_type = "s"
+            if BAND_COLUMN in frame:
+                _fill_bands(sheet, frame)
     return buffer.getvalue()
+
+
+def _fill_bands(sheet, frame):
+    from openpyxl.styles import PatternFill
+
+    columns = [frame.columns.get_loc(c) + 1 for c in (RATIO_COLUMN, BAND_COLUMN)]
+    for offset, band in enumerate(frame[BAND_COLUMN], start=2):
+        if band in BAND_EXCEL_FILLS:
+            fill = PatternFill("solid", fgColor=BAND_EXCEL_FILLS[band])
+            for column in columns:
+                sheet.cell(row=offset, column=column).fill = fill

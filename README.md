@@ -5,14 +5,25 @@ run history, and prediction.
 
 ## Spectra sources and replicate QC
 
-Choose a local folder containing Bruker OPUS files, CSV spectra, or both. Spectral QC,
-Modeling Data, Predict, and new Cleanup sessions use the same spectral reader. CSV inputs
-use measured wavenumbers in cm⁻¹ and absorbance. Ascending and descending axes are accepted.
+Choose a local folder containing Bruker OPUS files, CSV spectra, PerkinElmer `.sp` files, or a
+mix. Spectral QC, Modeling Data, Predict, and new Cleanup sessions use the same spectral reader.
+CSV inputs use measured wavenumbers in cm⁻¹ and absorbance. Ascending and descending axes are
+accepted.
 
-| CSV layout | Example headers | Scan identity |
+| Source | Example | Scan identity |
 | --- | --- | --- |
-| One spectrum per file | `wavenumber_cm_1,absorbance` | Filename |
-| Multiple scans in one long table | `spectrum_id,wavenumber_cm_1,absorbance` | One scan per distinct `spectrum_id` |
+| Bruker OPUS | `NSDA-1030_1_D4.0` | Filename |
+| PerkinElmer `.sp` | `NSDA-1030_1.sp` | Filename |
+| CSV, one spectrum per file | `wavenumber_cm_1,absorbance` | Filename |
+| CSV, multiple scans in one long table | `spectrum_id,wavenumber_cm_1,absorbance` | One scan per distinct `spectrum_id` |
+
+PerkinElmer `.sp` files must hold absorbance in cm⁻¹, as exported by Spectrum Two. They do not
+record the number of co-added scans, so Quick Compare's **Sample average** gives each `.sp` scan
+weight 1. The OPUS axis mode does not apply to `.sp` files; saved models record their spectral
+file format. Spectral QC warns, without changing results, when the sample name stored in an `.sp`
+file does not match its file name, when atmospheric correction is on for some `.sp` scans and off
+for others, or when their wavenumber spacing differs. Name replicates with numbers, for example
+`NSDA-1030_1.sp` and `NSDA-1030_2.sp`.
 
 A long table can include `sample_id`, `source_replicate`, `measurement_position` and
 `laboratory`. When multiple laboratories occur in the source, choose one in QC Setup.
@@ -26,7 +37,10 @@ or `{sample}XS{rep}`, and advanced regular expressions. An optional CSV/XLSX ide
 uses `File Name`, `Sample`, `Replicate` and optionally `Well`. This is a separate input
 from the measured spectra.
 
-Set a batch replicate target, then use **Edit expected replicates by sample** for exceptions.
+Setup pre-fills editable replicate targets from the most common scan count in the folder,
+separately for each instrument in a mixed folder, and suggests **Planned count unknown**
+when scan counts vary substantially.
+Use **Edit expected replicates by sample** for exceptions.
 A mapping may also supply `Expected replicates` per sample. For historical scans, choose
 **Planned count unknown**. Inspect **Plan completeness** separately from **Sample QC**.
 A single scan cannot establish repeatability. Under **Routine QC → USDA-style**, choose
@@ -40,6 +54,24 @@ end. The target scan must cover the retained reference points and each of the th
 be represented. A score at or above the threshold (default 99.6%) passes at full precision.
 All-pairwise Pearson and regional diagnostics use the diagnostic range and CO₂ settings.
 Review file scores and sample decisions, export the report, or freeze a reviewed selection.
+
+When one folder holds Bruker OPUS (`.0`) and PerkinElmer (`.sp`) scans of the same samples, Spectral
+QC checks replicates within each instrument, so `NSDA-1030 [Bruker]` and
+`NSDA-1030 [PerkinElmer]` are reviewed separately. Samples scanned on both instruments also get
+**Cross-instrument comparison** tables under Diagnostics and in the report: Pearson r, NRMSE,
+SAM and regional RMSE (edge regions cut to the shared range, as the column name shows) for
+every Bruker × PerkinElmer pair, next to each instrument's replicate
+differences and their ratio. Diagnostics also plots all scans of a chosen sample from both
+instruments together and the Bruker mean minus the PerkinElmer mean. Both charts offer the
+same **Display preprocessing** options as the other spectra plots. The report adds the mean
+difference by region for every sample. All of these use the wavenumber range the two
+instruments share. The ratio is grouped into Consistent (≤ 1.5), Systematic offset (1.5–3)
+and Large difference (> 3) bands, coloured in the tables; these bands are app rules of thumb. A **How to read these metrics** panel in Diagnostics, column
+tooltips and the report sheet How to read explain every value and the thresholds in use.
+These values are for comparison only; they never change pass/fail results or the scans a decision
+strategy keeps. Folders with one instrument show the same results as before.
+For a folder with both instruments, **Calibration** asks which instrument to use and freezes
+only that instrument's reviewed scans for calibration.
 Review exports
 copy single-scan files and write selected long-table scans to individual CSV files with a source
 key and checksums in the export index. The decision folder includes an identity mapping for
@@ -57,18 +89,18 @@ Complete the PCA and Half A/B reviews, then export the cleaned dataset from the 
 workbench. Click **Use in PLSR** to load the cleaned workbook and original spectra folder
 into **Modeling Data**. Inspect them to apply the inputs, then open **Configuration**
 to choose properties. Open **Run** for preflight and validation. Data Overview lists the
-reviewed properties. Exclusions apply per property and the original OPUS files stay in place.
+reviewed properties. Exclusions apply per property and the original spectra files stay in place.
 
 ## Current workflow
 
 Use **Spectral QC** directly for daily scan checks. If your modeling inputs are ready,
 open **Modeling Data** directly.
 
-1. **Modeling Data** — choose a local OPUS / CSV spectra directory, reference workbook, and results directory. On macOS and Windows, use the native Browse buttons or enter paths directly. Each new App session starts with blank path fields. Successful inspection records the three paths locally for **Use last-used paths**. Choose properties and validation methods in Configuration before training, or explicitly load a saved profile.
+1. **Modeling Data** — choose a local OPUS / CSV / PerkinElmer .sp spectra directory, reference workbook, and results directory. On macOS and Windows, use the native Browse buttons or enter paths directly. Each new App session starts with blank path fields. Successful inspection records the three paths locally for **Use last-used paths**. Choose properties and validation methods in Configuration before training, or explicitly load a saved profile.
 2. **Configuration** — select properties and validation/model-search settings.
 3. **Run** — run an explicit preflight feasibility check first, review its Pass/Fail table, then start nested validation in a responsive background job. Live progress remains visible, the run can be safely cancelled at scientific checkpoints, and incomplete runs remain resumable without repeating completed property/method combinations.
 4. **Results** — review outer-validation metrics, predictions, model selection, and saved artifacts.
-5. **Predict** — choose a final model directly from Run History or browse to any compatible `.joblib`, then apply it to an external OPUS / CSV spectra directory in either prediction-only or external-validation mode. External validation uses the reference worksheet's exact `File Name` → `Sample` mapping, reports validation metrics, and exports a four-sheet Excel workbook.
+5. **Predict** — choose a final model directly from Run History or browse to any compatible `.joblib`, then apply it to an external OPUS / CSV / PerkinElmer .sp spectra directory in either prediction-only or external-validation mode. External validation uses the reference worksheet's exact `File Name` → `Sample` mapping, reports validation metrics, and exports a four-sheet Excel workbook.
 6. **Run History** — reopen persistent summaries and saved artifacts from earlier runs.
 
 The full research dataset is intentionally **not** committed to Git. GitLab CI uses small
@@ -92,7 +124,7 @@ selected and refit separately using all eligible calibration samples.
 
 ## Local performance and persistence
 
-Parsed OPUS spectra are cached locally using file size and modification-time signatures. Unchanged
+Parsed OPUS and PerkinElmer .sp spectra are cached locally using file size and modification-time signatures. Unchanged
 files can therefore be reused across STC/STN analyses without bypassing any property-specific
 filtering, preprocessing, model selection, or validation.
 

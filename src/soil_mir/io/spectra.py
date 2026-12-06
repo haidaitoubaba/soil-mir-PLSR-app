@@ -1,4 +1,4 @@
-"""Read OPUS scans and native-grid absorbance CSV files through a common interface."""
+"""Read OPUS, PerkinElmer .sp and native-grid CSV scans through a common interface."""
 from __future__ import annotations
 
 import csv
@@ -20,6 +20,7 @@ from soil_mir.io.cache import OpusCacheStats, load_opus_spectra_cached
 from soil_mir.io.opus import (
     OPUS_NATIVE, OpusDirectorySummary, read_opus_spectrum, validate_wavenumbers,
 )
+from soil_mir.io.perkinelmer import PE_SP_SUFFIX, read_pe_sp
 
 
 def _column(value: str) -> str:
@@ -289,7 +290,7 @@ def list_spectrum_names(directory: str | Path) -> list[str]:
     for path in sorted(directory.iterdir()):
         if not path.is_file() or path.name.startswith("."):
             continue
-        if path.suffix[1:].isdigit():
+        if path.suffix[1:].isdigit() or path.suffix.lower() == PE_SP_SUFFIX:
             names.append(path.name)
         elif path.suffix.lower() == ".csv":
             layout = _layout(path, _stamp(path))
@@ -364,6 +365,8 @@ def read_spectrum(
     if physical.suffix.lower() == ".csv":
         doc, _ = _document(physical)
         return _select(doc, path.name)
+    if physical.suffix.lower() == PE_SP_SUFFIX:
+        return read_pe_sp(physical, require_absorbance=require_absorbance)
     return read_opus_spectrum(physical, opus_axis_mode=opus_axis_mode,
                               require_absorbance=require_absorbance)
 
@@ -379,13 +382,13 @@ def load_spectra_cached(
     names = tuple(dict.fromkeys(str(name) for name in filenames))
     csv_groups = _csv_sources(directory, names)
     csv_keys = {name for keys in csv_groups.values() for name in keys}
-    opus = [name for name in names if name not in csv_keys]
+    binary_names = [name for name in names if name not in csv_keys]
     data = {}
     hits = misses = 0
     cache_path = None
-    if opus:
+    if binary_names:
         data, stats = load_opus_spectra_cached(
-            directory, opus, cache_root, opus_axis_mode=opus_axis_mode,
+            directory, binary_names, cache_root, opus_axis_mode=opus_axis_mode,
             content_hashes=content_hashes, require_absorbance=require_absorbance,
         )
         hits, misses, cache_path = stats.hits, stats.misses, stats.cache_path
