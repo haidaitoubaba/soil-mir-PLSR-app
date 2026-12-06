@@ -59,7 +59,12 @@ def section_key(page, section):
 
 
 def tile_label(label, icon, selected=False):
-    """Use supported Markdown hard breaks; no DOM selectors or custom JS."""
+    """Use supported Markdown hard breaks; no DOM selectors or custom JS.
+
+    The one exception is compact_css(): a style block, emitted only in compact sidebar
+    mode, that narrows the sidebar and hides page-link text. It uses Streamlit test ids
+    listed in SIDEBAR_SELECTORS; there is still no custom JavaScript.
+    """
     return f"{material(icon)}  \n" + (f"**{label}**" if selected else label)
 
 
@@ -74,6 +79,55 @@ def tile_button(container, label, icon, *, key, selected, on_click=None, args=()
     return container.button(tile_label(label, icon, selected), **kwargs)
 
 
+COMPACT_KEY = "sidebar_compact"
+COMPACT_PARAM = ("nav", "compact")
+COMPACT_WIDTH = 72
+# Streamlit test ids the compact style relies on; tests fail if Streamlit renames them.
+SIDEBAR_SELECTORS = {
+    "sidebar": '[data-testid="stSidebar"]',
+    "content": '[data-testid="stSidebarUserContent"]',
+    "link": '[data-testid="stPageLink-NavLink"]',
+    "link_text": '[data-testid="stPageLink-NavLink"] [data-testid="stMarkdownContainer"]',
+    "resize": '[data-testid="stSidebarResizeHandle"]',
+}
+
+
+def compact_css():
+    """The only custom style in the app: icon-only sidebar width. No JavaScript."""
+    s = {key: f'{SIDEBAR_SELECTORS["sidebar"]} {value}' for key, value in
+         SIDEBAR_SELECTORS.items() if key != "sidebar"}
+    width = f"{COMPACT_WIDTH}px"
+    return (
+        "<style>"
+        f'{SIDEBAR_SELECTORS["sidebar"]} {{width: {width} !important; '
+        f"min-width: {width} !important; max-width: {width} !important;}}"
+        f'{s["content"]} {{padding-left: .5rem !important; padding-right: .5rem !important;}}'
+        f'{s["link_text"]} {{display: none !important;}}'
+        # A fixed link width keeps the active-page highlight visible around the icon.
+        f'{s["link"]} {{width: 40px !important; min-height: 32px; padding: 0 !important; '
+        "justify-content: center !important;}"
+        f'{s["resize"]} {{display: none !important;}}'
+        "</style>"
+    )
+
+
+def _sync_compact():
+    """Session state holds the mode across pages; ?nav=compact keeps it after a refresh."""
+    state, params = st.session_state, st.query_params
+    if COMPACT_KEY not in state:
+        state[COMPACT_KEY] = params.get(COMPACT_PARAM[0]) == COMPACT_PARAM[1]
+    compact = state[COMPACT_KEY]
+    if compact and params.get(COMPACT_PARAM[0]) != COMPACT_PARAM[1]:
+        params[COMPACT_PARAM[0]] = COMPACT_PARAM[1]
+    elif not compact and COMPACT_PARAM[0] in params:
+        del params[COMPACT_PARAM[0]]
+    return compact
+
+
+def _toggle_compact():
+    st.session_state[COMPACT_KEY] = not st.session_state.get(COMPACT_KEY, False)
+
+
 def render_sidebar(home):
     """Register the original page paths; render a single native page-link menu."""
     pages = [
@@ -82,17 +136,25 @@ def render_sidebar(home):
         for identifier, title, path, icon in PAGES
     ]
     active = st.navigation([page for _, _, page, _ in pages], position="hidden")
+    compact = _sync_compact()
     with st.sidebar:
-        st.markdown(f"### {material('eco')} Soil MIR PLSR")
-        st.caption("Workspace")
+        st.button("", key="sidebar_compact_toggle", type="tertiary", on_click=_toggle_compact,
+                  icon=material("left_panel_open" if compact else "left_panel_close"),
+                  help="Show page names" if compact else "Show icons only")
+        if compact:
+            st.markdown(compact_css(), unsafe_allow_html=True)
+        else:
+            st.markdown(f"### {material('eco')} Soil MIR PLSR")
+            st.caption("Workspace")
         for identifier, title, page, icon in pages:
             if identifier in ("cleanup", "predict"):
                 st.divider()
-            if identifier == "cleanup":
+            if identifier == "cleanup" and not compact:
                 st.caption("Calibration")
             # Native page links handle active-page styling and routing.
             st.page_link(page, label=title, icon=material(icon),
                          help=title, use_container_width=True)
         st.divider()
-        st.caption(f"{material('hard_drive')} Local workspace")
+        if not compact:
+            st.caption(f"{material('hard_drive')} Local workspace")
     return active
