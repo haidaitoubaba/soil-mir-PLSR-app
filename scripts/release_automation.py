@@ -15,7 +15,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 ROOT = Path(__file__).resolve().parents[1]
 PROJECT_ID = "86646772"
-REPOSITORY = "haidaitoubaba/soil-mir-PLSR-app"
+REPOSITORY = "haidaitoubaba/soil-mir-studio"
 GL_BASE = f"https://gitlab.com/api/v4/projects/{PROJECT_ID}"
 GH_BASE = f"https://api.github.com/repos/{REPOSITORY}"
 VERSION_RE = re.compile(r"v(\d+)\.(\d+)\.(\d+)")

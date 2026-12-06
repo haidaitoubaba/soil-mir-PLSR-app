@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def test_tracked_text_uses_current_app_name():
     tracked_files = subprocess.check_output(["git", "ls-files", "-z"], cwd=ROOT, text=True)
-    old_names = ("Soil MIR " + "PLSR", "soil-mir-app" + "-")
+    old_names = ("Soil MIR " + "PLSR", "soil-mir-app" + "-", "soil-mir-" + "PLSR-app")
     violations = []
     for filename in tracked_files.rstrip("\0").split("\0"):
         release = re.fullmatch(r"RELEASE_NOTES_v(\d+)\.(\d+)\.(\d+)\.md", filename)
@@ -28,7 +28,8 @@ def test_tracked_text_uses_current_app_name():
                 violations.append(f"{filename}:{number}")
 
     assert not violations, (
-        "Use 'Soil MIR Studio' / 'soil-mir-studio-' in:\n" + "\n".join(violations)
+        "Use 'Soil MIR Studio', 'soil-mir-studio-' and the repository "
+        "'haidaitoubaba/soil-mir-studio' in:\n" + "\n".join(violations)
     )
 
 
