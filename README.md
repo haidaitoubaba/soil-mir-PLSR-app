@@ -61,10 +61,9 @@ every Bruker × PerkinElmer pair, next to each instrument's replicate
 differences and their ratio. Diagnostics also plots all scans of a chosen sample from both
 instruments together and the Bruker mean minus the PerkinElmer mean. Both charts offer the
 same **Display preprocessing** options as the other spectra plots. The report adds the mean
-difference by region for every sample. All of these use the wavenumber range the two instruments
-share. The ratio is grouped into Consistent (≤ 1.5),
-Systematic offset (1.5–3) and Large difference (> 3) bands, coloured in the tables; these
-bands are app rules of thumb. A **How to read these metrics** panel in Diagnostics, column
+difference by region for every sample. All of these use the wavenumber range the two
+instruments share. The ratio is grouped into Consistent (≤ 1.5), Systematic offset (1.5–3)
+and Large difference (> 3) bands, coloured in the tables; these bands are app rules of thumb. A **How to read these metrics** panel in Diagnostics, column
 tooltips and the report sheet How to read explain every value and the thresholds in use.
 These values are for comparison only; they never change pass/fail results or the scans a decision
 strategy keeps. Folders with one instrument show the same results as before.

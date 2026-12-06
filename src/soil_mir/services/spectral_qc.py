@@ -285,6 +285,7 @@ def cross_instrument_spectra(batch, sample, method="Raw Spectra", window=11, pol
 
     Accepts every display preprocessing option. MSC uses the mean of the displayed
     scans from both instruments.
+
     Returns a descending axis, spectra by file (Bruker first) and each file's instrument.
     """
     _, error, (grid, aligned) = batch.cross_instrument[sample]
