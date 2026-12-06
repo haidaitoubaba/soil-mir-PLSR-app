@@ -129,8 +129,10 @@ def test_compact_style_centres_the_sidebar_items():
             "width: 100% !important",
         ),
         '[data-testid="stPageLink-NavLink"]': (
-            "width: 40px", "min-height: 32px", "padding: 0", "justify-content: center",
-            "margin: 0 auto !important", "gap: 0 !important",
+            "width: 40px !important", "min-height: 32px", "padding: 0 !important",
+            "justify-content: center !important",
+            "margin-left: auto !important", "margin-right: auto !important",
+            "gap: 0 !important",
         ),
         "hr": (
             "width: 32px !important", "margin-left: auto !important",
@@ -138,7 +140,7 @@ def test_compact_style_centres_the_sidebar_items():
         ),
         f".st-key-{TOGGLE} button": (
             "width: 40px !important", "min-width: 40px !important",
-            "min-height: 32px !important", "margin: 0 auto !important",
+            "margin-left: auto !important", "margin-right: auto !important",
             "justify-content: center !important",
         ),
     }
@@ -151,6 +153,8 @@ def test_compact_style_preserves_vertical_spacing():
     declarations = re.findall(r"([\w-]+):\s*([^;}]+)", compact_css())
     for name, value in declarations:
         assert name not in {"margin-top", "margin-bottom", "padding-top", "padding-bottom"}
-        if name in {"margin", "padding"}:
-            # The priority marker is separate from the shorthand's value.
-            assert value.removesuffix("!important").strip() in {"0", "0 auto"}
+        # A margin shorthand would also reset the native top and bottom margins.
+        assert name != "margin"
+        if name == "padding":
+            # The link's zero padding predates centring and keeps its native height.
+            assert value.removesuffix("!important").strip() == "0"

@@ -105,12 +105,13 @@ def compact_css():
         f'{s["content"]} {SIDEBAR_SELECTORS["element"]} {{display: flex !important; '
         "justify-content: center !important; width: 100% !important;}"
         f'{s["link_text"]} {{display: none !important;}}'
-        f'{s["link"]} {{width: 40px; min-height: 32px; padding: 0; '
-        "justify-content: center; margin: 0 auto !important; gap: 0 !important;}"
+        f'{s["link"]} {{width: 40px !important; min-height: 32px; padding: 0 !important; '
+        "justify-content: center !important; margin-left: auto !important; "
+        "margin-right: auto !important; gap: 0 !important;}"
         f'{s["divider"]} {{width: 32px !important; margin-left: auto !important; '
         "margin-right: auto !important;}"
         f'{s["toggle"]} {{width: 40px !important; min-width: 40px !important; '
-        "min-height: 32px !important; margin: 0 auto !important; "
+        "margin-left: auto !important; margin-right: auto !important; "
         "justify-content: center !important;}"
         f'{s["resize"]} {{display: none !important;}}'
         "</style>"
