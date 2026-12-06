@@ -59,12 +59,7 @@ def section_key(page, section):
 
 
 def tile_label(label, icon, selected=False):
-    """Use supported Markdown hard breaks; no DOM selectors or custom JS.
-
-    The one exception is compact_css(): a style block, emitted only in compact sidebar
-    mode, that narrows the sidebar and hides page-link text. It uses Streamlit test ids
-    listed in SIDEBAR_SELECTORS; there is still no custom JavaScript.
-    """
+    """Use a Markdown hard break to place the label below the icon."""
     return f"{material(icon)}  \n" + (f"**{label}**" if selected else label)
 
 
@@ -82,18 +77,22 @@ def tile_button(container, label, icon, *, key, selected, on_click=None, args=()
 COMPACT_KEY = "sidebar_compact"
 COMPACT_PARAM = ("nav", "compact")
 COMPACT_WIDTH = 72
-# Streamlit test ids the compact style relies on; tests fail if Streamlit renames them.
+# Selectors for the Streamlit elements styled in the compact sidebar.
 SIDEBAR_SELECTORS = {
     "sidebar": '[data-testid="stSidebar"]',
+    "sidebar_content": '[data-testid="stSidebarContent"]',
     "content": '[data-testid="stSidebarUserContent"]',
+    "element": '[data-testid="stElementContainer"]',
     "link": '[data-testid="stPageLink-NavLink"]',
     "link_text": '[data-testid="stPageLink-NavLink"] [data-testid="stMarkdownContainer"]',
+    "divider": "hr",
+    "toggle": ".st-key-sidebar_compact_toggle button",
     "resize": '[data-testid="stSidebarResizeHandle"]',
 }
 
 
 def compact_css():
-    """The only custom style in the app: icon-only sidebar width. No JavaScript."""
+    """Narrow the icon-only sidebar and centre its links, toggle and dividers."""
     s = {key: f'{SIDEBAR_SELECTORS["sidebar"]} {value}' for key, value in
          SIDEBAR_SELECTORS.items() if key != "sidebar"}
     width = f"{COMPACT_WIDTH}px"
@@ -101,10 +100,17 @@ def compact_css():
         "<style>"
         f'{SIDEBAR_SELECTORS["sidebar"]} {{width: {width} !important; '
         f"min-width: {width} !important; max-width: {width} !important;}}"
-        f'{s["content"]} {{padding-left: .5rem !important; padding-right: .5rem !important;}}'
+        f'{s["sidebar_content"]} {{padding-left: 0 !important; padding-right: 0 !important;}}'
+        f'{s["content"]} {{padding-left: 0 !important; padding-right: 0 !important;}}'
+        f'{s["content"]} {SIDEBAR_SELECTORS["element"]} {{display: flex !important; '
+        "justify-content: center !important; width: 100% !important;}"
         f'{s["link_text"]} {{display: none !important;}}'
-        # A fixed link width keeps the active-page highlight visible around the icon.
-        f'{s["link"]} {{width: 40px !important; min-height: 32px; padding: 0 !important; '
+        f'{s["link"]} {{width: 40px; min-height: 32px; padding: 0; '
+        "justify-content: center; margin: 0 auto !important; gap: 0 !important;}"
+        f'{s["divider"]} {{width: 32px !important; margin-left: auto !important; '
+        "margin-right: auto !important;}"
+        f'{s["toggle"]} {{width: 40px !important; min-width: 40px !important; '
+        "min-height: 32px !important; margin: 0 auto !important; "
         "justify-content: center !important;}"
         f'{s["resize"]} {{display: none !important;}}'
         "</style>"

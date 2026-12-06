@@ -95,8 +95,7 @@ def test_refresh_with_query_parameter_opens_compact():
 
 
 def test_compact_style_uses_test_ids_this_streamlit_still_renders():
-    # If Streamlit renames these test ids, the compact sidebar would silently stop
-    # narrowing. Update SIDEBAR_SELECTORS to the new names when this fails.
+    # Guard the Streamlit test ids and key-generated class used by the compact style.
     static = Path(streamlit.__file__).parent / "static"
     bundle = "\n".join(path.read_text(encoding="utf-8", errors="ignore")
                        for path in static.rglob("*.js"))
@@ -106,6 +105,52 @@ def test_compact_style_uses_test_ids_this_streamlit_still_renders():
     missing = [name for name in sorted(ids)
                if not re.search(rf"[`\"']{re.escape(name)}[`\"']", bundle)]
     assert not missing, f"Streamlit no longer renders data-testid {missing}"
+    assert "st-key-" in bundle
+    assert _nodes(_home())[0].key == TOGGLE
+    assert SIDEBAR_SELECTORS["toggle"] == f".st-key-{TOGGLE} button"
     css = compact_css()
     assert "<script" not in css and all(selector in css for selector in
                                         SIDEBAR_SELECTORS.values())
+
+
+def test_compact_style_centres_the_sidebar_items():
+    css = compact_css().removeprefix("<style>")
+    rules = {selector.strip(): body for selector, body in re.findall(r"([^{}]+)\{([^{}]+)\}", css)}
+    sidebar = SIDEBAR_SELECTORS["sidebar"]
+    expected = {
+        '[data-testid="stSidebarContent"]': (
+            "padding-left: 0 !important", "padding-right: 0 !important",
+        ),
+        '[data-testid="stSidebarUserContent"]': (
+            "padding-left: 0 !important", "padding-right: 0 !important",
+        ),
+        '[data-testid="stSidebarUserContent"] [data-testid="stElementContainer"]': (
+            "display: flex !important", "justify-content: center !important",
+            "width: 100% !important",
+        ),
+        '[data-testid="stPageLink-NavLink"]': (
+            "width: 40px", "min-height: 32px", "padding: 0", "justify-content: center",
+            "margin: 0 auto !important", "gap: 0 !important",
+        ),
+        "hr": (
+            "width: 32px !important", "margin-left: auto !important",
+            "margin-right: auto !important",
+        ),
+        f".st-key-{TOGGLE} button": (
+            "width: 40px !important", "min-width: 40px !important",
+            "min-height: 32px !important", "margin: 0 auto !important",
+            "justify-content: center !important",
+        ),
+    }
+    for selector, declarations in expected.items():
+        rule = rules[f"{sidebar} {selector}"]
+        assert set(declarations) <= {part.strip() for part in rule.split(";")}
+
+
+def test_compact_style_preserves_vertical_spacing():
+    declarations = re.findall(r"([\w-]+):\s*([^;}]+)", compact_css())
+    for name, value in declarations:
+        assert name not in {"margin-top", "margin-bottom", "padding-top", "padding-bottom"}
+        if name in {"margin", "padding"}:
+            # The priority marker is separate from the shorthand's value.
+            assert value.removesuffix("!important").strip() in {"0", "0 auto"}
