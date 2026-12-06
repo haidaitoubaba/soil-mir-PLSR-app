@@ -18,7 +18,7 @@ modified by enabling this workflow.
 3. In Settings > CI/CD > Variables, add GITLAB_RELEASE_TOKEN (Variable,
    Masked and hidden, Protected, expansion disabled, environment scope
    release/*). Do not paste it into job parameters, commits or chat.
-4. In GitHub create a fine-grained PAT restricted to soil-mir-PLSR-app,
+4. In GitHub create a fine-grained PAT restricted to soil-mir-studio,
    Contents: Read and write. Add GITHUB_RELEASE_TOKEN to GitLab with the
    same visibility/protection settings but environment scope release/publish.
 5. If supported by your GitLab plan, protect release/tag and release/publish

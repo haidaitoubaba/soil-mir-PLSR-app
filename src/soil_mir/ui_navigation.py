@@ -151,7 +151,7 @@ def render_sidebar(home):
         if compact:
             st.markdown(compact_css(), unsafe_allow_html=True)
         else:
-            st.markdown(f"### {material('eco')} Soil MIR PLSR")
+            st.markdown(f"### {material('eco')} Soil MIR Studio")
             st.caption("Workspace")
         for identifier, title, page, icon in pages:
             if identifier in ("cleanup", "predict"):

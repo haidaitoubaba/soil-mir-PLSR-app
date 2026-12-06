@@ -54,7 +54,7 @@ def build_bundle(output_dir: Path, label: str, commit: str) -> Path:
     release_kind = "release" if is_final_release else "release candidate"
     if label.endswith("-test"):
         release_kind = "local test build"
-    release_readme = f"""Soil MIR PLSR v{version} - macOS {release_kind}
+    release_readme = f"""Soil MIR Studio v{version} - macOS {release_kind}
 
 This {release_kind} is the local-first Python distribution, not a signed standalone .app.
 
@@ -68,7 +68,7 @@ Start
 -----
 1. Double-click the .tar.gz archive to extract it to a normal writable folder.
 2. Open the extracted folder and double-click run_app.command.
-3. Keep the Terminal window open while using Soil MIR.
+3. Keep the Terminal window open while using Soil MIR Studio.
 4. The first launch creates a private .venv beside the app and installs dependencies.
 5. Later launches reuse that environment unless pyproject.toml changes.
 

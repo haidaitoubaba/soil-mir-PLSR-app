@@ -1,4 +1,4 @@
-# Soil MIR PLSR v0.7.0
+# Soil MIR Studio v0.7.0
 
 ## PerkinElmer `.sp` spectra
 

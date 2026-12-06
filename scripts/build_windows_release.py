@@ -61,7 +61,7 @@ def build_bundle(output_dir: Path, label: str, commit: str) -> Path:
     output_dir.mkdir(parents=True, exist_ok=True)
 
     release_kind = "release" if is_final_release else "release candidate"
-    release_readme = f"""Soil MIR PLSR v{version} - Windows {release_kind}
+    release_readme = f"""Soil MIR Studio v{version} - Windows {release_kind}
 
 This {release_kind} is the local-first Python distribution, not a standalone installer.
 
@@ -75,7 +75,7 @@ Start
 -----
 1. Extract the ZIP archive to a normal writable folder.
 2. Double-click run_app.bat. This is the recommended Windows launcher.
-3. Keep the command window open while using Soil MIR.
+3. Keep the command window open while using Soil MIR Studio.
 4. The first launch creates a private .venv beside the app and installs dependencies.
 5. Later launches reuse that environment unless pyproject.toml changes.
 

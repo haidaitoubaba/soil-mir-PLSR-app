@@ -19,8 +19,8 @@ variables:
     ls -lh dist/ &&
     rm -rf /tmp/soil-mir-rc-test &&
     mkdir -p /tmp/soil-mir-rc-test &&
-    tar -xzf "dist/soil-mir-app-$CI_COMMIT_TAG-mac.tar.gz" -C /tmp/soil-mir-rc-test &&
-    test -x "/tmp/soil-mir-rc-test/soil-mir-app-$CI_COMMIT_TAG/run_app.command" &&
+    tar -xzf "dist/soil-mir-studio-$CI_COMMIT_TAG-mac.tar.gz" -C /tmp/soil-mir-rc-test &&
+    test -x "/tmp/soil-mir-rc-test/soil-mir-studio-$CI_COMMIT_TAG/run_app.command" &&
     echo "macOS release archive verified"
   CI_WINDOWS_BUILD_CMD: >-
     python scripts/build_windows_release.py --label "$CI_COMMIT_TAG" --commit "$CI_COMMIT_SHA"

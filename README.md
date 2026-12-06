@@ -1,7 +1,7 @@
-# Soil MIR PLSR App
+# Soil MIR Studio
 
-Local-first Streamlit application for soil MIR PLSR calibration, nested validation, model export,
-run history, and prediction.
+A local-first Streamlit app for soil MIR data import, spectral QC, PLSR calibration and validation,
+model export, and prediction.
 
 ## Spectra sources and replicate QC
 
@@ -236,7 +236,7 @@ model compatibility.
 
 ## Current downloads
 
-The [latest GitHub release](https://github.com/haidaitoubaba/soil-mir-PLSR-app/releases/latest) carries the two archives built by the official GitLab tag pipeline and their SHA-256 checksums.
+The [latest GitHub release](https://github.com/haidaitoubaba/soil-mir-studio/releases/latest) carries the two archives built by the official GitLab tag pipeline and their SHA-256 checksums.
 
 - macOS: extract the `-mac.tar.gz` archive and open `run_app.command`.
 - Windows: extract the `-windows.zip` archive and open `run_app.bat`.

@@ -1,4 +1,4 @@
-"""Shared cross-platform launcher for Soil MIR."""
+"""Shared cross-platform launcher for Soil MIR Studio."""
 
 from __future__ import annotations
 
@@ -84,7 +84,7 @@ def ensure_environment(root: Path) -> Path:
 
 def ensure_dependencies(root: Path, venv_python: Path) -> None:
     if dependencies_need_install(root):
-        print("[3/4] Installing or updating Soil MIR dependencies...")
+        print("[3/4] Installing or updating Soil MIR Studio dependencies...")
         print("      First setup can take several minutes. Please keep this window open.")
         run_checked([str(venv_python), "-m", "pip", "install", "--upgrade", "pip"], root)
         run_checked([str(venv_python), "-m", "pip", "install", "-e", ".[science]"], root)
@@ -156,7 +156,7 @@ def start_streamlit(root: Path, venv_python: Path) -> int:
     app_url = f"http://127.0.0.1:{port}"
     health_url = f"{app_url}/_stcore/health"
 
-    print("[4/4] Starting Soil MIR...")
+    print("[4/4] Starting Soil MIR Studio...")
     print("      Keep this terminal window open while using the app.")
     print(f"      App URL: {app_url}")
     print()
@@ -177,9 +177,9 @@ def start_streamlit(root: Path, venv_python: Path) -> int:
 
     try:
         wait_for_streamlit(health_url, process)
-        print("Soil MIR is ready.")
+        print("Soil MIR Studio is ready.")
         if open_default_browser(app_url):
-            print("Opened Soil MIR in your default browser.")
+            print("Opened Soil MIR Studio in your default browser.")
         else:
             print("Could not open the browser automatically.")
             print(f"Open this address manually: {app_url}")
@@ -197,14 +197,14 @@ def start_streamlit(root: Path, venv_python: Path) -> int:
 
 def main() -> int:
     print()
-    print("Soil MIR PLSR")
+    print("Soil MIR Studio")
     print(f"Project: {ROOT}")
     print()
 
     if not version_is_supported(sys.version_info):
         print(
             f"Python {version_text(sys.version_info)} was found, "
-            "but Soil MIR requires Python 3.10 or newer."
+            "but Soil MIR Studio requires Python 3.10 or newer."
         )
         return 1
 
@@ -215,15 +215,15 @@ def main() -> int:
         ensure_dependencies(ROOT, venv_python)
         return start_streamlit(ROOT, venv_python)
     except KeyboardInterrupt:
-        print("\nSoil MIR stopped.")
+        print("\nSoil MIR Studio stopped.")
         return 0
     except subprocess.CalledProcessError as exc:
-        print("\nSoil MIR could not start.")
+        print("\nSoil MIR Studio could not start.")
         print(f"A setup command failed with exit code {exc.returncode}.")
         print("You can copy this terminal output when reporting the problem.")
         return int(exc.returncode or 1)
     except (OSError, RuntimeError) as exc:
-        print("\nSoil MIR could not start.")
+        print("\nSoil MIR Studio could not start.")
         print(str(exc))
         print("You can copy this terminal output when reporting the problem.")
         return 1

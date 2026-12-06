@@ -6,15 +6,15 @@ from soil_mir.ui_navigation import render_sidebar
 
 
 st.set_page_config(
-    page_title="Soil MIR PLSR", page_icon=":material/eco:", layout="wide",
+    page_title="Soil MIR Studio", page_icon=":material/eco:", layout="wide",
     initial_sidebar_state="expanded",
 )
 
 
 def render_home():
-    st.title("Soil MIR PLSR")
+    st.title("Soil MIR Studio")
     st.caption(
-        "Local-first MIR calibration, nested validation, model export, and prediction"
+        "Local-first spectral QC, PLSR calibration and validation, model export, and prediction"
     )
 
     st.info(

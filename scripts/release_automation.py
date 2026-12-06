@@ -1,4 +1,4 @@
-"""Protected GitLab CI release orchestration for Soil MIR PLSR (stdlib only)."""
+"""Protected GitLab CI release orchestration for Soil MIR Studio (stdlib only)."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 ROOT = Path(__file__).resolve().parents[1]
 PROJECT_ID = "86646772"
-REPOSITORY = "haidaitoubaba/soil-mir-PLSR-app"
+REPOSITORY = "haidaitoubaba/soil-mir-studio"
 GL_BASE = f"https://gitlab.com/api/v4/projects/{PROJECT_ID}"
 GH_BASE = f"https://api.github.com/repos/{REPOSITORY}"
 VERSION_RE = re.compile(r"v(\d+)\.(\d+)\.(\d+)")
@@ -222,8 +222,8 @@ def digest(data):
 
 def release_files(version, dist):
     filenames = [
-        f"soil-mir-app-{version}-mac.tar.gz",
-        f"soil-mir-app-{version}-windows.zip",
+        f"soil-mir-studio-{version}-mac.tar.gz",
+        f"soil-mir-studio-{version}-windows.zip",
     ]
     files = {}
     for name in filenames:
@@ -284,7 +284,7 @@ def publish_github(gh, uploads, version, sha, files, notes):
             "/releases",
             {
                 "tag_name": version,
-                "name": f"Soil MIR PLSR App {version}",
+                "name": f"Soil MIR Studio {version}",
                 "body": f"{notes}\n\n{marker}",
                 "draft": True,
                 "prerelease": False,
@@ -334,7 +334,7 @@ def record_gitlab(gl, version, notes, github_release):
         "/releases",
         {
             "tag_name": version,
-            "name": f"Soil MIR PLSR App {version}",
+            "name": f"Soil MIR Studio {version}",
             "description": f"{notes}\n\n[Public downloads]({url})",
             "assets": {"links": [
                 {"name": item["name"], "url": item["browser_download_url"]}
